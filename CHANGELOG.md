@@ -9,7 +9,7 @@ Upgrading from v0.7.x: `git pull`. In broker mode (the Windows default), then ru
 - **Your AI is told to turn stealth on first.** The relay's instructions now say to call `stealth_apply` before opening a shop or another site that may block bots. It only helps when it is on before the site looks. Broker mode.
 - **Stealth stays on when the broker restarts.** A session that had called `stealth_apply` went on without it after `npm run broker:stop` or a crash, and only learned that its tab was reset.
 - **`script_search`** works while `fingerprint_log` records. A script file that gives itself another name (`sourceURL`) is listed under its real address. On a page that generates code without end it no longer holds up the other sessions for up to a minute; more than 50,000 scripts are not searched.
-- **A page that takes all of a small computer no longer keeps every session waiting for minutes.** The broker's process now runs at "above normal" priority, one step up; Brave runs at normal. The broker does nothing most of the time.
+- **A page that takes all of a small computer no longer keeps every session waiting for minutes.** The broker and Brave's main process, which everything from every tab goes through, now run at "above normal" priority, one step up; the pages stay at normal.
 - **The weekly check with the newest Brave** covers the two new tools as well.
 
 ## v0.7.0 — sites see an ordinary Brave

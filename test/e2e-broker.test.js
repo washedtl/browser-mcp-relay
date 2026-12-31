@@ -207,8 +207,11 @@ test("e2e broker: 3 real shims → one real broker → one real Brave", { skip: 
     assert.deepStrictEqual(numbers.braveListenSockets, [], "a Brave process listens on TCP");
     assert.ok(!fs.existsSync(path.join(profileDir, "DevToolsActivePort")), "Brave opened a debugging port");
     assert.deepStrictEqual(listenerOwners(proxyPort), [st.pid], "the CDP proxy is the broker's");
-    assert.strictEqual(os.getPriority(st.pid), os.constants.priority.PRIORITY_ABOVE_NORMAL, "a page that takes all of the computer doesn't keep the broker waiting");
-    assert.strictEqual(os.getPriority(st.brave.pid), os.constants.priority.PRIORITY_NORMAL);
+    const { PRIORITY_ABOVE_NORMAL, PRIORITY_NORMAL } = os.constants.priority;
+    assert.strictEqual(os.getPriority(st.pid), PRIORITY_ABOVE_NORMAL, "a page that takes all of the computer leaves the broker some of it");
+    assert.strictEqual(os.getPriority(st.brave.pid), PRIORITY_ABOVE_NORMAL, "and Brave's main process");
+    const pages = brave.filter((x) => x.cmd.includes("--type=renderer"));
+    assert.ok(pages.length && pages.every((x) => os.getPriority(x.pid) >= PRIORITY_NORMAL), "but the pages come after them");
     assert.strictEqual((await fetch(`http://127.0.0.1:${proxyPort}/json/version`)).status, 404);
     assert.strictEqual(await wsStatus(`ws://127.0.0.1:${proxyPort}/devtools/browser`), "HTTP 403");
     const t0 = Date.now();

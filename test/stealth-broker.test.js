@@ -17,7 +17,8 @@ const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
 
 const { braveAvailable, headfulRequested, makeProfileDir, removeProfile } = require("./fixtures/temp-brave.js");
 const { SocketClientTransport, testPipe, until } = require("./fixtures/broker-fakes.js");
-const { startBroker, goFirst } = require("../src/broker/main.js");
+const { startBroker } = require("../src/broker/main.js");
+const { goFirst } = require("../src/process-shim.js");
 const { CdpProxy } = require("../src/broker/cdp-proxy.js");
 const { keyFileFor, loadOrCreateKey } = require("../src/broker/pipe-server.js");
 
@@ -114,7 +115,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       if (m.method === "Debugger.scriptParsed" && m.params.url.includes("/ask/")) callsParsed++;
       return _fromBrowser.call(this, m);
     };
-    goFirst(); // as the broker's own process does
+    goFirst(process.pid); // as the broker's own process does
     broker = await startBroker({ pipe, profileDir, env, keyFile, log: (m) => logs.push(m), deps: { cookieBridge: () => ({ braveReady: async () => {}, status: () => ({}) }) } });
     key = loadOrCreateKey(keyFile);
     [stealthed, plain] = [session("stealthed"), session("plain")];
@@ -238,7 +239,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       await calls;
     }
     t.diagnostic(`the slowest call took ${slowest} ms`);
-    assert.ok(slowest < 20_000, `${slowest} ms`); // without the limits 12 to 70 seconds, and minutes on GitHub's computer, which takes up to 15 with them
+    assert.ok(slowest < 10_000, `${slowest} ms`); // without the limits 12 to 70 seconds; without goFirst() up to 23, and more, on four processor threads
   }
   const open = (tabId, page) => stealthed.call("navigation_go-to", { tabId, url: `${base}${page}`, includeSnapshot: false });
   const searchAndSave = async (tabId, page) => {

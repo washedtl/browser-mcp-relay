@@ -33,7 +33,6 @@
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { unknownTabId } = require("../own-tools/_tabs.js");
 const { claimPipe, resolveEndpoint, brokerHome, keyFileFor, loadOrCreateKey, restoreKeyFile, verifyPipeOwner, serverHello, settingsHash } = require("./pipe-server.js");
@@ -1160,17 +1159,8 @@ function brokerEnv(processEnv = process.env, applyLocalConfig = require("../loca
   return env;
 }
 
-/**
- * A page that takes all of a small computer must not keep every session
- * waiting, until the watchdog takes the broker for one that hangs. Brave
- * itself stays at normal, and the broker is idle most of the time.
- */
-function goFirst() {
-  try { os.setPriority(os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* outside Windows that takes rights */ }
-}
-
 async function main(argv = process.argv.slice(2)) {
-  goFirst();
+  require("../process-shim.js").goFirst(process.pid);
   const args = parseArgs(argv);
   const env = brokerEnv();
   const endpoint = resolveEndpoint(env);
@@ -1225,7 +1215,6 @@ if (require.main === module) main();
 
 module.exports = {
   startBroker,
-  goFirst,
   IdlePolicy,
   main,
   parseArgs,
