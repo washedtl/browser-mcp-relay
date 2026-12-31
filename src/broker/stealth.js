@@ -32,6 +32,11 @@ class Stealth {
     return !this._quiet.problem && (this._pages.get(page) ?? this._defaultOn);
   }
 
+  /** Throws when the session has stealth on and it doesn't work. For a tool that opens a tab of its own. */
+  check(connId) {
+    this._mustWork(this._chosen.get(connId) ?? this._defaultOn);
+  }
+
   /** The session's choice, for the tabs it has open and every later one. */
   async set(connId, on, pages) {
     this._mustWork(on);
@@ -41,7 +46,7 @@ class Stealth {
 
   /** Bring one tab in line with its session's choice. Rejects when it can't: the tab must not be used without. */
   async apply(connId, page) {
-    this._mustWork(this._chosen.get(connId) ?? this._defaultOn);
+    this.check(connId);
     if (!this._chosen.has(connId)) return;
     const targetId = await this._targetIdOf(page);
     const on = this._chosen.get(connId);

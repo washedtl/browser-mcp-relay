@@ -48,10 +48,18 @@ const crypto = require("node:crypto");
 const SET_TIMEOUT_MS = 5000;
 const WORKER_TYPES = new Set(["worker", "shared_worker", "service_worker"]);
 
-// Playwright's scripts look up and define names of their own in the page's
-// world (globalThis.__pwClock, the __playwright_mark_target__ event): the page
-// gets them under names it can't know. Only script text is rewritten, and what
-// Playwright passes to a script of its own (see _maskCall).
+// Names Playwright's scripts look up, define or fire as events in the page's
+// own world: the page gets them under names it can't know. Only these, whole:
+// a site or a script may have a __playwright_name of its own, and the trace
+// recorder's marks (__playwright_value_) have to come back as they are. A test
+// compares the list with the Playwright that is installed.
+const BOUND_NAME = "__pwWebSocketBinding"; // the one exposed function that is Playwright's own
+const OWN_NAMES = Object.freeze([
+  "__pwClock", "__pwCleanupScreenshot", "__pwWebSocketDispatch", BOUND_NAME,
+  "__playwright__binding__", "__playwright__binding__controller__",
+  "__playwright_mark_target__", "__playwright_unmark_target__", "__playwright_global_listeners_check__",
+]);
+const OWN_NAMES_RE = new RegExp(`\\b(?:${OWN_NAMES.join("|")})\\b`, "g");
 const SCRIPT_PARAM = Object.freeze({
   "Runtime.evaluate": "expression",
   "Runtime.callFunctionOn": "functionDeclaration",
@@ -59,7 +67,6 @@ const SCRIPT_PARAM = Object.freeze({
   "Runtime.addBinding": "name",
   "Runtime.removeBinding": "name",
 });
-const OWN_NAMES_RE = /__(?:pw(?=[A-Z_])|playwright)/g; // not a page's own __pwaSomething
 const UTILITY_CALL_RE = /utilityScript\.evaluate/;
 // Before a hover Playwright's script starts to listen for the first mousemove
 // and checks that it hits the element; that is now the first point of a path
@@ -67,6 +74,7 @@ const UTILITY_CALL_RE = /utilityScript\.evaluate/;
 // again. Listening as for a tap, it hears nothing and is satisfied; that
 // nothing covers the element it has checked before that.
 const HIT_TARGET_FN = "setupHitTargetInterceptor";
+const BOUND_ARG = `{"k":"name","v":"${BOUND_NAME}"}`;
 const HOVER_ARG = '{"k":"actionType","v":"hover"}';
 const TAP_ARG = '{"k":"actionType","v":"tap"}';
 // page.setContent's script prints this, and Playwright waits to hear it.
@@ -94,7 +102,7 @@ class QuietRuntime {
     this._sessions = new Map(); // sessionId → session state, see attached()
     this._on = new Map(); // a tab's targetId → true/false, where set() (or its opener) decided
     const random = () => `_${crypto.randomBytes(5).toString("hex")}`;
-    this._masks = { __pw: random(), __playwright: random() };
+    this._masks = new Map(OWN_NAMES.map((name) => [name, random()]));
     this._helperWorld = random();
     /** Why quiet mode gave up for good, or null. */
     this.problem = null;
@@ -200,7 +208,7 @@ class QuietRuntime {
   }
 
   _mask(text) {
-    return text.replace(OWN_NAMES_RE, (name) => this._masks[name]);
+    return text.replace(OWN_NAMES_RE, (name) => this._masks.get(name));
   }
 
   _maskScript(method, p) {
@@ -210,17 +218,18 @@ class QuietRuntime {
 
   /**
    * Playwright calls a function in a page through its utility script, and the
-   * source to run is an argument, the first string among them. One that uses
-   * Playwright's names is Playwright's own, and its other arguments may hold
-   * such a name (a binding's result); other people's arguments are text we
-   * have no business in.
+   * source to run is an argument, the first string among them. The others are
+   * data and stay as they are, but for the name of the function a binding's
+   * result belongs to, when that is Playwright's own.
    */
   _maskCall(p, quiet) {
     const source = UTILITY_CALL_RE.test(p.functionDeclaration) && (p.arguments || []).find((a) => a && typeof a.value === "string");
     if (!source) return p;
-    if (source.value.search(OWN_NAMES_RE) !== -1) return { ...p, arguments: JSON.parse(this._mask(JSON.stringify(p.arguments))) };
-    if (quiet && source.value.includes(HIT_TARGET_FN)) return { ...p, arguments: JSON.parse(JSON.stringify(p.arguments).replace(HOVER_ARG, TAP_ARG)) };
-    return p;
+    const value = this._mask(source.value);
+    let args = p.arguments.map((a) => (a === source ? { ...a, value } : a));
+    if (value !== source.value) args = JSON.parse(JSON.stringify(args).replace(BOUND_ARG, this._mask(BOUND_ARG)));
+    if (quiet && value.includes(HIT_TARGET_FN)) args = JSON.parse(JSON.stringify(args).replace(HOVER_ARG, TAP_ARG));
+    return { ...p, arguments: args };
   }
 
   /** Playwright starts waiting for the new document's load when it hears the line: say it before the script runs. */
@@ -261,7 +270,7 @@ class QuietRuntime {
         s.contexts.clear();
         return true;
       case "Runtime.bindingCalled":
-        for (const [name, mask] of Object.entries(this._masks)) {
+        for (const [name, mask] of this._masks) {
           p.name = p.name.replaceAll(mask, name);
           p.payload = p.payload.replaceAll(mask, name);
         }
@@ -420,4 +429,4 @@ class QuietRuntime {
   }
 }
 
-module.exports = { QuietRuntime, contextIdOf };
+module.exports = { QuietRuntime, contextIdOf, OWN_NAMES };

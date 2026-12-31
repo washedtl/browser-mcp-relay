@@ -84,6 +84,15 @@ test("where the broker's setting has it on, that goes for a session that never c
   await stealth.apply("c1", page("t1"));
 });
 
+test("check(): the same error for a call that has no tab yet, before it opens one", async () => {
+  const { stealth, quiet } = setup();
+  await stealth.set("c1", true, []);
+  stealth.check("c1");
+  quiet.problem = "Brave changed";
+  assert.throws(() => stealth.check("c1"), GAVE_UP);
+  stealth.check("c2");
+});
+
 test("stealth can't be turned on after quiet mode gave up: an error, and the session goes on as it was", async () => {
   const { calls, stealth, quiet } = setup();
   quiet.problem = "Brave changed";

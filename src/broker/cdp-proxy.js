@@ -85,7 +85,7 @@ const ATTACH_TIMEOUT_MS = 30_000;
 // A quiet tab's contexts are asked for with commands that wait for the page's
 // main thread. A page holds that for as long as a dialog is open, and a tab
 // whose contexts nobody announced hangs, so the wait is a day: in effect
-// until the page answers or Brave goes away (both end it sooner).
+// until the page answers, or its tab or Brave goes away.
 const QUIET_CALL_TIMEOUT_MS = 24 * 3600_000;
 const INPUT_CALL_TIMEOUT_MS = 30_000;
 
@@ -168,7 +168,7 @@ class PipeConnection extends EventEmitter {
   call(method, params, { timeoutMs = 5000, sessionId, onLate } = {}) {
     return new Promise((resolve) => {
       const id = this.allocId();
-      const entry = { resolve, onLate, late: false };
+      const entry = { resolve, onLate, late: false, sessionId };
       entry.timer = setTimeout(() => {
         if (onLate) entry.late = true; else this._calls.delete(id);
         resolve(null);
@@ -181,6 +181,16 @@ class PipeConnection extends EventEmitter {
         resolve(null);
       }
     });
+  }
+
+  /** The session is gone: Brave won't answer what was asked on it. */
+  endCalls(sessionId) {
+    for (const [id, c] of this._calls) {
+      if (c.sessionId !== sessionId) continue;
+      clearTimeout(c.timer);
+      this._calls.delete(id);
+      c.resolve(null);
+    }
   }
 
   /** End our side (Brave sees EOF); fires 'close'. */
@@ -402,6 +412,7 @@ class CdpProxy {
   _disown(sessionId) {
     for (const child of this.quiet.detached(sessionId)) this._disown(child);
     this._human.forget(sessionId);
+    if (this._pipe) this._pipe.endCalls(sessionId);
     const c = this._owner.get(sessionId);
     if (c) c.sessions.delete(sessionId);
     this._owner.delete(sessionId);
@@ -436,7 +447,9 @@ class CdpProxy {
     let target = client.browserSession;
     if (msg.sessionId !== undefined) {
       if (this._owner.get(msg.sessionId) !== client) {
-        this._toClient(client, { id: msg.id, error: { code: -32001, message: "Session with given id not found." }, sessionId: msg.sessionId });
+        // without the sessionId, as Brave answers: Playwright throws on an
+        // error for a frame's session that went away while it was asking
+        this._toClient(client, { id: msg.id, error: { code: -32001, message: "Session with given id not found." } });
         return;
       }
       target = msg.sessionId;

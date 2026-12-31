@@ -5,7 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 
-const { QuietRuntime, contextIdOf } = require("../src/broker/quiet-runtime.js");
+const { QuietRuntime, contextIdOf, OWN_NAMES } = require("../src/broker/quiet-runtime.js");
 
 const tick = () => new Promise((r) => setImmediate(r));
 async function settle() { for (let i = 0; i < 20; i++) await tick(); }
@@ -428,8 +428,40 @@ test("names in a function's source are replaced too, and in its arguments when t
   const [, , , source, , arg] = await call("(a) => globalThis['__playwright__binding__controller__'].deliverBindingResult(a)", { o: [{ k: "name", v: "__pwWebSocketBinding" }] });
   assert.ok(!/__pw|__playwright/.test(source), source);
   assert.deepStrictEqual(arg, { o: [{ k: "name", v: name }] });
-  const mine = ["(t) => { window.__pwaHook = t; }", "how to use __playwright_run"];
+  const mine = ["(t) => { window.__pwaHook = t; }", "how to use __pwClock"];
   assert.deepStrictEqual((await call(...mine)).filter((v) => typeof v === "string"), mine);
+  const answer = { o: [{ k: "result", v: "__pwClock back" }] };
+  assert.deepStrictEqual((await call("(a) => globalThis['__playwright__binding__controller__'].deliverBindingResult(a)", answer)).at(-1), answer, "what an exposed function answers is the script's own");
+});
+
+test("names that only look like Playwright's are left alone: a site's own, and the marks its trace recorder needs back", async () => {
+  const h = await quietPage();
+  for (const source of ["window.__playwright_test = window.__pw_state", "\"__playwright\"", "el.setAttribute('__playwright_value_', v); el.setAttribute('__playwright_target__', id)"]) {
+    assert.strictEqual((await h.command("S", "Runtime.evaluate", { expression: source })).forwarded.params.expression, source);
+    assert.strictEqual((await h.command("S", "Runtime.callFunctionOn", evaluate(source))).forwarded.params.arguments[3].value, source);
+  }
+});
+
+test("every name in this Playwright's page scripts is either hidden or known to stay as it is", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const lib = path.join(path.dirname(require.resolve("playwright-core/package.json")), "lib");
+  const found = new Set();
+  const walk = (dir) => {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (f.isDirectory()) walk(path.join(dir, f.name));
+      else if (f.name.endsWith(".js")) for (const m of fs.readFileSync(path.join(dir, f.name), "utf8").match(/__(?:pw|playwright)\w*/g) || []) found.add(m);
+    }
+  };
+  for (const dir of ["server", "generated"]) walk(path.join(lib, dir));
+  const stay = [
+    /^__pw_/, // the recorder and page.pause(): a person's tools, never the relay's
+    /^__playwright_(?:run|utility_world_+)$/, // Electron; the name of a world, not of anything in it
+    // the trace recorder's marks in its snapshots: the trace viewer looks for these names
+    /^__playwright_(?:snapshot_\w+|snapshotter_global_listeners_check__|bounding_rect__|checked_|current_src__|custom_elements__|dialog_open_|end_of_list_|popover_open_|scroll_left_|scroll_top_|selected_|shadow_root_|style_sheet_|target__|value_)$/,
+  ];
+  const visible = [...found].filter((n) => !stay.some((re) => re.test(n)));
+  assert.deepStrictEqual(visible.sort(), [...OWN_NAMES].sort());
 });
 
 test("a binding call's payload names the binding: it comes back under its real name too", async () => {

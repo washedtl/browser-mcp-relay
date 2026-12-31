@@ -23,6 +23,7 @@ on:
       - "package-lock.json"
       - "src/broker/**"
       - "src/cdp-bridge.js"
+      - "src/own-tools/stealth-apply.js"
       - "test/fixtures/**"
       - "test/stealth*.test.js"
   workflow_dispatch:

@@ -37,6 +37,21 @@ const PAGE = (framed) => `<!doctype html><title>shop</title><script src="/probe.
 const WATCH = "window.reads = 0; const g = window; Object.defineProperty(window, 'globalThis', { configurable: true, get() { g.reads++; return g; } });";
 const WATCHED = `<!doctype html><script>${WATCH}</script><iframe srcdoc="<script>${WATCH}</script>"></iframe>`;
 
+/** The text of a trace's entries. */
+async function traceText(file) {
+  const { yauzl } = require(path.join(path.dirname(require.resolve("playwright-core/package.json")), "lib", "zipBundle.js"));
+  return new Promise((resolve, reject) => yauzl.open(file, { lazyEntries: true }, (err, zip) => {
+    if (err) { reject(err); return; }
+    let text = "";
+    zip.on("entry", (entry) => (entry.fileName.endsWith(".trace") ? zip.openReadStream(entry, (e, stream) => {
+      stream.on("data", (d) => { text += d; });
+      stream.on("end", () => zip.readEntry());
+    }) : zip.readEntry()));
+    zip.on("end", () => resolve(text));
+    zip.readEntry();
+  }));
+}
+
 test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
   let base;
@@ -272,6 +287,23 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     assert.strictEqual(await page.evaluate(() => new Date().getUTCFullYear()), 2020);
     assert.deepStrictEqual(await page.evaluate(() => window.lookedUp), []);
     await page.close();
+  });
+
+  test("other people's names stay as they are, with stealth or without: a site's own, and a trace's marks", async () => {
+    for (const page of [await context.newPage(), await stealthTab()]) {
+      await context.tracing.start({ snapshots: true });
+      await page.addInitScript(() => { window.__playwright_test = "flag"; });
+      await page.goto(`${base}/page`);
+      await page.fill("#name", "traced");
+      await page.click("#buy");
+      assert.deepStrictEqual(await page.evaluate(() => [window["__play" + "wright_test"], "__playwright"]), ["flag", "__playwright"]);
+      const file = path.join(profileDir, "trace.zip");
+      await context.tracing.stop({ path: file });
+      const names = await traceText(file);
+      assert.match(names, /"__playwright_value_":"traced"/);
+      assert.match(names, /"__playwright_target__"/);
+      await page.close();
+    }
   });
 
   test("hover, drag, double click, key presses, a select and a checkbox behave as they do without stealth", async () => {

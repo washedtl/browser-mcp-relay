@@ -50,6 +50,7 @@ What stealth does and doesn't cover: [Stealth model](REFERENCE.md#stealth-model)
 ### Open
 
 - **Drags, touch and `interaction_scroll` with a `selector`** reach the page as Playwright sends them. Each needs its own idea of what a hand does.
+- **A script's exposed functions and mocked WebSockets come a moment too late in a quiet tab**: Brave puts their binding into a new document only with its `Runtime` domain on, so the relay adds it after the page's first scripts. An init script that queues early calls until the binding is there would close the gap.
 - **Legacy mode has no quiet tabs.** Playwright talks to Brave's debugging port directly there. It would need the broker's CDP proxy in between.
 - **Snapshots and the other reading tools run in the page's own script world**, where a page can trap built-in functions. An isolated world (Playwright has one per frame) shows a page nothing; upstream's tools would have to use it.
 - **How a form is filled in still looks suspicious to [one public test](https://deviceandbrowserinfo.com/are_you_a_bot_interactions)** in about half the runs, with the same steps each time. It doesn't say what it dislikes. Clicking each field before typing made no difference (human in 2 of 6 runs), and the length and speed of the pointer's path don't explain it either.

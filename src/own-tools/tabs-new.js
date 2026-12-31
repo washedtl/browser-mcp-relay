@@ -49,7 +49,7 @@ module.exports = {
   },
   // Opens its own tab through the registry; the caller's tab isn't needed.
   needsPage: false,
-  handler: async (_args = {}, { registry, connId }) => {
+  handler: async (_args = {}, { registry, connId, stealth }) => {
     // F0-9 (2026-05-10): treat null as missing.
     // W1C2: reject invalid values like the sibling tools do — silently
     // defaulting turned waitUntil "networkIdle" into a plain "load" wait.
@@ -62,6 +62,7 @@ module.exports = {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 100 || timeoutMs > 300000) {
       return errorResult(`tabs_new: timeoutMs must be a number in [100, 300000] (got ${JSON.stringify(_args.timeoutMs)})`);
     }
+    if (stealth) stealth.check(connId);
     const tabId = `t${++lastTabNumber}`;
     const { page } = await registry.getCtx(connId, tabId);
 

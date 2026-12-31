@@ -309,7 +309,8 @@ test("two clients: separate browser sessions; one can't use the other's session 
   assert.deepStrictEqual((await a.send("Runtime.evaluate", { expression: "1" }, pageOfA)).result, { echo: "Runtime.evaluate", on: pageOfA });
   const before = fake.received.length;
   const stolen = await b.send("Runtime.evaluate", { expression: "document.cookie" }, pageOfA);
-  assert.deepStrictEqual(stolen, { id: stolen.id, error: { code: -32001, message: "Session with given id not found." }, sessionId: pageOfA });
+  // like Brave's own answer it names no session: Playwright throws on one about a frame that just went away
+  assert.deepStrictEqual(stolen, { id: stolen.id, error: { code: -32001, message: "Session with given id not found." } });
   assert.deepStrictEqual(await b.send("Runtime.evaluate", {}, ra.result.on).then((r) => r.error.code), -32001, "nor its browser session");
   assert.strictEqual(fake.received.length, before, "nothing was forwarded");
   await a.send("Fake.emit", { name: "Page.loadEventFired", on: pageOfA, n: 3 });
@@ -658,6 +659,16 @@ test("quiet: a page that answers only after minutes (a dialog held open while it
   fake.send({ id: fake.sent("Runtime.evaluate")[0].id, result: { result: { objectId: "-5.20.1" } }, sessionId: s });
   assert.deepStrictEqual((await enabled).result, {});
   assert.deepStrictEqual(client.events.filter((e) => e.method === "Runtime.executionContextCreated").map((e) => e.params.context.id), [20]);
+});
+
+test("quiet: a tab that closes before it answers leaves nothing waiting", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { quiet: true, fakeOpts: { silent: ["Runtime.evaluate"] } });
+  const s = await page({ targetId: "T1", type: "page" });
+  let ended = false;
+  proxy.quiet._call("Runtime.evaluate", { expression: "this" }, s).then((r) => { ended = r; });
+  await until(() => fake.sent("Runtime.evaluate").length, 3000, "the command");
+  await client.send("Target.detachFromTarget", { sessionId: s });
+  await until(() => ended === null, 3000, "the call to end");
 });
 
 test("quiet: a relaunched Brave starts clean; a detached session is forgotten", async (t) => {

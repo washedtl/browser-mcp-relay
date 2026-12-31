@@ -103,3 +103,9 @@ test("T1-10: tabs_new passes waitUntil + timeoutMs to goto", async () => {
   const b = body(await run({ url: "https://example.com/", waitUntil: "networkidle", timeoutMs: 60000 }, registry));
   assert.deepStrictEqual(registry.pageOf("c1", b.tabId).gotos[0].opts, { waitUntil: "networkidle", timeout: 60000 });
 });
+
+test("a session whose stealth doesn't work gets the error before a tab is opened", async () => {
+  const stealth = { check(connId) { throw new Error(`no stealth for ${connId}`); } };
+  const registry = { getCtx: () => assert.fail("a tab was opened") };
+  await assert.rejects(tool.handler({}, { registry, connId: "c1", stealth }), /no stealth for c1/);
+});

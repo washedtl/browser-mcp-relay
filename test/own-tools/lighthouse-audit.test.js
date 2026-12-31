@@ -335,3 +335,8 @@ test("W1C2: lighthouse_audit 'no result' error carries the tool-name prefix", as
     assert.match(r.content[0].text, /^lighthouse_audit: /);
   });
 });
+
+test("a session whose stealth doesn't work gets the error instead of an audit", async () => {
+  const stealth = { check(connId) { throw new Error(`no stealth for ${connId}`); } };
+  await assert.rejects(tool.handler({ url: "https://a.example/" }, { cdpUrl: "ws://127.0.0.1:1/x", connId: "c1", stealth }), /no stealth for c1/);
+});

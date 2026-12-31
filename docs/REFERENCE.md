@@ -797,7 +797,7 @@ Two kinds of tab `stealth_apply` does not reach: the one `lighthouse_audit` open
 
 - **No console messages and no uncaught page errors** in a stealthed tab. Reading them is exactly what a page can notice. `o11y_get-console-messages` says so and tells how to get them back. Lighthouse's console-error audit finds nothing while `BROWSER_RELAY_STEALTH=true`.
 - **It is slower:** a click takes 0.2 to 1 second, a filled field up to about 2.5 seconds, a long scroll about 2 seconds. A long run of keys or moves in an `execute` script keeps that pace for 2.5 seconds and then goes on at full speed, so that it doesn't run into a time limit.
-- **Functions a script adds with `page.exposeFunction`** are there a few milliseconds after a new page's first scripts have run, not before them.
+- **`page.exposeFunction` and `page.routeWebSocket` in an `execute` script** work a few milliseconds after a new page's first scripts have run. Until then, a page that calls the function or opens a WebSocket gets an error.
 
 ### How it works
 
