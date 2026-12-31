@@ -16,7 +16,7 @@ const { recordNetwork } = require("../src/broker/upstream-inproc.js");
 /** A page whose Playwright server side has the one part the recorder reads. */
 function fakePage() {
   const manager = { _sessions: new Map(), async addSession(session) { this._sessions.set(session, {}); return "added"; } };
-  const page = { _connection: { toImpl: (p) => (p === page ? { delegate: { _networkManager: manager } } : null) } };
+  const page = { _connection: { toImpl: (p) => (p === page ? { delegate: { _networkManager: manager }, mainFrame: () => ({ _currentDocument: {} }) } : null) } };
   const session = new EventEmitter();
   manager._sessions.set(session, {});
   return { page, manager, session };

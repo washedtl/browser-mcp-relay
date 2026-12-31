@@ -3,7 +3,7 @@
 //
 // Resolves Brave the way the relay does and fails clearly without it, then
 // spawns `node src/index.js`, sends MCP handshake + tools/list over stdin,
-// waits for the response, verifies ≥60 tools (51 forwarded + 23 own = 74 with
+// waits for the response, verifies ≥60 tools (51 forwarded + 24 own = 75 with
 // every toolset on), kills the relay, exits 0 on success / non-zero on
 // failure. Checks broker mode (the Windows default) and legacy mode; see
 // smokeModes. `--without-brave` (CI: no Brave on the runner) checks the
@@ -22,7 +22,7 @@ const { spawn, execSync } = require("node:child_process");
 const REPO_ROOT = path.resolve(__dirname, "..");
 const RELAY_ENTRY = path.join(REPO_ROOT, "src", "index.js");
 // W0-9 (2026-05-09): bumped from 50 → 60. Expectation today is 51 forwarded
-// + 23 own = 74 (smoke enables every toolset). The previous 50 threshold allowed ~34/51 forwarded missing
+// + 24 own = 75 (smoke enables every toolset). The previous 50 threshold allowed ~34/51 forwarded missing
 // (2/3 of the catalog) and still reported "healthy" — false positive. 60
 // catches catastrophic upstream-tool registration failures while still
 // tolerating minor upstream churn (one new tool added, one renamed).

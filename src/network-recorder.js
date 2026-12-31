@@ -64,11 +64,13 @@ function setSent(entry, { headers, cookies }) {
 }
 
 class NetworkRecorder {
-  constructor(manager) {
+  constructor(manager, openDocument) {
+    this.openDocument = openDocument; // () → the loader id of the page open now, which its request has as requestId
     this.startedAt = Date.now();
     this.requests = [];
     this.messages = []; // of WebSockets and event streams: {id, request, direction, event?, data, binary?}
     this.dropped = 0; // the highest id no longer kept
+    this.droppedRequest = 0; // the same, of requests alone
     this.byRequestId = new Map(); // CDP's requestId → its entries: one, or one per hop of a redirect
     this.waiting = new Map(); // requestId → headers that came before their request
     this.manager = manager;
@@ -94,10 +96,13 @@ class NetworkRecorder {
     return e;
   }
 
-  /** A socket or event stream that is still open stays, as long as there are few of them. */
+  /** The request of the page open now stays, and a socket or event stream that is still open, as long as there are few of them. */
   dropOldest() {
-    const i = this.requests.findIndex((r) => !isOpenStream(r));
-    const [gone] = this.requests.splice(i < 0 || i > MAX_OPEN_STREAMS ? 0 : i, 1);
+    const document = this.openDocument();
+    const first = this.requests.findIndex((r) => r.requestId !== document);
+    const i = this.requests.findIndex((r) => r.requestId !== document && !isOpenStream(r));
+    const [gone] = this.requests.splice(i < 0 || i - first > MAX_OPEN_STREAMS ? first : i, 1);
+    this.droppedRequest = Math.max(this.droppedRequest, gone.id);
     this.dropped = Math.max(this.dropped, gone.id);
     const left = this.byRequestId.get(gone.requestId).filter((x) => x !== gone);
     if (left.length) this.byRequestId.set(gone.requestId, left);
@@ -124,7 +129,7 @@ class NetworkRecorder {
       else if (before) return; // another session reported it already
       if (e.request.url.startsWith("data:")) return;
       const entry = this.add(e.requestId, {
-        session, method: e.request.method, url: cut(address(e.request.url + (e.request.urlFragment || "")), MAX_TEXT_CHARS),
+        session, loader: e.loaderId, frame: e.frameId, method: e.request.method, url: cut(address(e.request.url + (e.request.urlFragment || "")), MAX_TEXT_CHARS),
         type: e.initiator?.type === "preflight" ? "preflight" : (e.type || "Other").toLowerCase(), page: cut(address(e.documentURL || ""), MAX_TEXT_CHARS),
         ...splitCookies(e.request.headers), body: e.request.postData && cut(e.request.postData, MAX_BODY_CHARS), hasBody: !!e.request.hasPostData,
         initiator: e.initiator?.type, frames: framesOf(e.initiator),
@@ -154,6 +159,9 @@ class NetworkRecorder {
     on("loadingFinished", ended);
     on("loadingFailed", ended);
 
+    // from here on the page before it sends nothing more
+    session.on("Page.frameNavigated", (e) => { const r = latest(e.frame.loaderId); if (r) r.committed = last; });
+
     on("webSocketCreated", (e) => this.add(e.requestId, { session, method: "GET", url: cut(address(e.url), MAX_TEXT_CHARS), type: "websocket", headers: {}, cookies: [], initiator: e.initiator?.type, frames: framesOf(e.initiator) }));
     on("webSocketWillSendHandshakeRequest", (e) => { const r = latest(e.requestId); if (r) setSent(r, splitCookies(e.request.headers)); });
     on("webSocketHandshakeResponseReceived", (e) => { const r = latest(e.requestId); if (r) responded(r, e.response); });
@@ -179,10 +187,31 @@ const recorders = new WeakMap(); // page → NetworkRecorder
 function networkRecorder(page) {
   let rec = recorders.get(page);
   if (!rec) {
-    rec = new NetworkRecorder(page._connection.toImpl(page).delegate._networkManager);
+    const impl = page._connection.toImpl(page);
+    rec = new NetworkRecorder(impl.delegate._networkManager, () => impl.mainFrame()._currentDocument.documentId);
     recorders.set(page, rec);
   }
   return rec;
 }
 
-module.exports = { networkRecorder, networkMarker, within, address, MAX_REQUESTS, MAX_MESSAGES, MAX_OPEN_STREAMS, MAX_BODY_CHARS, MAX_TEXT_CHARS };
+/**
+ * The page open now: its {id, url}, and of what it asked for {document, requests, dropped}.
+ * `document` is the request that brought it (the last hop of a redirect),
+ * undefined when that came before the recording. Not what an earlier page in
+ * the tab asked for, also not while this one was loading already.
+ */
+function openPage(page) {
+  const rec = networkRecorder(page);
+  const frame = page._connection.toImpl(page).mainFrame();
+  const id = rec.openDocument();
+  const open = { id, url: frame.url() };
+  const hops = rec.byRequestId.get(id);
+  const seen = rec.requests.filter((r) => r.requestId === id || r.type !== "document" || r.frame !== frame._id); // not a next page that has not answered yet
+  if (!hops) return { ...open, requests: seen };
+  const document = hops.at(-1);
+  // until it took the old page's place, only what names it as its loader was its own
+  const requests = seen.filter((r) => r.id > document.committed || (r.loader === id && r.id >= hops[0].id));
+  return { ...open, document, requests, dropped: rec.droppedRequest > hops[0].id };
+}
+
+module.exports = { networkRecorder, networkMarker, openPage, within, address, MAX_REQUESTS, MAX_MESSAGES, MAX_OPEN_STREAMS, MAX_BODY_CHARS, MAX_TEXT_CHARS };
