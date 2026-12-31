@@ -167,7 +167,13 @@ const isolatedWorld = async (frame) => (await frame._utilityContext()).injectedS
 /** Runs `fn(injected, arg)` in the frame's isolated world. */
 const inFrame = (frame, fn, arg) => within(ANSWER_MS, isolatedWorld(frame).then((injected) => injected.evaluate(fn, arg)));
 
-const mainFrame = (page) => page._connection.toImpl(page).mainFrame();
+function mainFrame(page) {
+  try {
+    return page._connection.toImpl(page).mainFrame();
+  } catch {
+    return undefined; // the page was closed
+  }
+}
 
 /** Playwright's locator.ariaSnapshot(), when a tool call takes a snapshot: prints it and keeps its tree in one step. */
 const keepTheTree = (ariaSnapshot) => async function printAndKeep(options) {
@@ -175,18 +181,21 @@ const keepTheTree = (ariaSnapshot) => async function printAndKeep(options) {
   if (!call) return ariaSnapshot.call(this, options); // a script in `execute`; upstream's tools pass no options
   for (let tries = 2; tries; tries--) { // again when the page goes to another one meanwhile
     const handle = await this.elementHandle(); // waits for it, as ariaSnapshot does
+    let taken;
     try {
       const element = this._frame._connection.toImpl(handle);
-      const id = ++snapshots;
+      taken = { id: ++snapshots, frame: element._frame };
       const text = await within(this._frame._timeout({}), (async () => {
-        await (await isolatedWorld(element._frame)).evaluate(install);
-        return element.evaluateInUtility(([injected, el, snapshot]) => injected.snapshotRefs.print(snapshot, el), id);
+        await (await isolatedWorld(taken.frame)).evaluate(install);
+        return element.evaluateInUtility(([injected, el, snapshot]) => injected.snapshotRefs.print(snapshot, el), taken.id);
       })());
       if (text === "error:notconnected") continue;
-      call.taken = { id, frame: element._frame };
+      call.taken = taken;
       return text;
     } catch (e) {
-      if (e === NO_ANSWER) throw e;
+      if (e !== NO_ANSWER) continue;
+      call.taken = taken; // the page may still print it, so it has to be dropped
+      throw e;
     } finally {
       handle.dispose().catch(() => {});
     }
@@ -197,7 +206,7 @@ const keepTheTree = (ariaSnapshot) => async function printAndKeep(options) {
 /** Playwright's page.evaluate(), when upstream scans for cursorInteractive elements: has the scan say where in the page each one is. */
 const keepTheScanned = (evaluate) => async function scanAndKeep(fn, arg) {
   const { taken } = currentCall.getStore() ?? {};
-  if (!taken || !arg?.nativeTags) return evaluate.call(this, fn, arg);
+  if (!taken || !arg?.nativeTags) return evaluate.apply(this, arguments);
   const scan = (entries) => inFrame(taken.frame, (injected, args) => injected.snapshotRefs.scan(...args), [taken.id, arg.rootSel, entries]).catch(() => {}); // untied then
   await scan();
   const source = String(fn).replace("candidates.push({", "candidates.push({at:i,").replace("out.push({", "out.push({at:c.at,of:all.length,");
@@ -293,11 +302,21 @@ function withSnapshotRefs(tool) {
     if (name === "content_take-screenshot" && args.annotate && !args.annotateContent && !args.annotateCursorInteractive) {
       call.labels = await latestLabels(ctx); // with those two options upstream takes a new snapshot
     }
+    const { page } = ctx;
+    /** Another document has none of the labels' elements, and upstream would wait 2 s for each: it skips the ones taken away here. */
+    const onNavigated = async () => {
+      const [ref] = Object.keys(call.labels ?? {});
+      if (!ref) return;
+      const [status] = (await statusOf(ctx, [ref])) ?? []; // an iframe's navigation and a new #hash come here too
+      if (status === "navigated") for (const each of Object.keys(call.labels)) delete call.labels[each];
+    };
+    page.on("framenavigated", onNavigated);
     try {
       const result = await currentCall.run(call, () => tool.handle(ctx, given));
       for (const a of result?.annotations || []) a.role = call.refs[a.ref].role;
       return result;
     } finally {
+      page.off("framenavigated", onNavigated);
       if (call.taken) inFrame(call.taken.frame, (injected, id) => injected.snapshotRefs.drop(id), call.taken.id).catch(() => {});
     }
   }

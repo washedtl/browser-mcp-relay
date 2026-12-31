@@ -198,6 +198,20 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
     }
   });
 
+  test("a ref used in a script after the page was closed says that it was", async () => {
+    const own = await upstream.createContext("refs:6");
+    try {
+      const tool = (name) => upstream.tools.find((e) => e.name === name).tool;
+      await own.page.setContent(button("Buy", "x"));
+      await upstream.execute(own, tool("a11y_take-aria-snapshot"), {});
+      const code = 'await page.close(); await callTool("interaction_click", { selector: "e1" });';
+      const error = await upstream.execute(own, tool("execute"), { code }).then((r) => JSON.stringify(r), (e) => e.message);
+      assert.match(error, /has been closed/);
+    } finally {
+      await own.close();
+    }
+  });
+
   test("a frame that never loads does not slow a snapshot or a click", async () => {
     const server = http.createServer((req, res) => {
       if (req.url !== "/") return; // never answered
@@ -372,6 +386,23 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
     assert.strictEqual(await clicked(), "new");
   });
 
+  test("a snapshot that could not be read twice is Playwright's own, and its refs are refused", async () => {
+    await open(button("Go", "x"));
+    await snapshot();
+    const world = await (await ctx.page._connection.toImpl(ctx.page).mainFrame()._utilityContext()).injectedScript();
+    await world.evaluate((injected) => {
+      const { ariaSnapshot } = injected;
+      let calls = 0;
+      injected.ariaSnapshot = (...args) => {
+        if (++calls <= 2) throw new Error("not now");
+        return ariaSnapshot.apply(injected, args);
+      };
+    });
+    const [go] = refsOf(await snapshot(), 'button "Go"');
+    await assert.rejects(click(go), /could not be tied/);
+    assert.strictEqual(await clicked(), null);
+  });
+
   test("a snapshot has the page's own time limit, and none when that is 0", async () => {
     const own = await upstream.createContext("refs:5");
     try {
@@ -480,6 +511,34 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
     }
   });
 
+  test("a page doesn't keep the elements of a snapshot that ran out of time", async () => {
+    const own = await upstream.createContext("refs:7");
+    const cdp = await own.page.context().newCDPSession(own.page);
+    try {
+      const take = () => upstream.execute(own, upstream.tools.find((e) => e.name === "a11y_take-aria-snapshot").tool, {});
+      await own.page.setContent("<button>x</button>".repeat(2000));
+      const world = await (await own.page._connection.toImpl(own.page).mainFrame()._utilityContext()).injectedScript();
+      await world.evaluate((injected) => {
+        const { ariaSnapshot } = injected;
+        injected.ariaSnapshot = (...args) => {
+          injected.ariaSnapshot = ariaSnapshot;
+          for (const end = Date.now() + 1200; Date.now() < end;);
+          return ariaSnapshot.apply(injected, args);
+        };
+      });
+      own.page.setDefaultTimeout(600);
+      await assert.rejects(take(), /does not answer/);
+      own.page.setDefaultTimeout(30_000);
+      await own.page.evaluate(() => { document.body.innerHTML = "<button>x</button>"; });
+      for (let i = 0; i < 2; i++) await take();
+      for (let i = 0; i < 3; i++) await cdp.send("HeapProfiler.collectGarbage");
+      const { nodes } = await cdp.send("Memory.getDOMCounters");
+      assert.ok(nodes < 1000, `${nodes} nodes`);
+    } finally {
+      await own.close();
+    }
+  });
+
   test("elements inside an iframe are not counted: upstream's snapshot doesn't list them", async () => {
     await open(`<iframe srcdoc="<button>Delete</button><button>Delete</button>"></iframe>${ROWS}`);
     const refs = refsOf(await snapshot(), 'button "Delete"');
@@ -559,6 +618,33 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
     }
   });
 
+  test("a page that reloads while an annotated screenshot is taken doesn't hold it up for every label", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-refs-"));
+    const server = http.createServer((req, res) => {
+      res.setHeader("content-type", "text/html");
+      res.end(`<!doctype html><body>${Array.from({ length: 12 }, (_, i) => `<button>B${i}</button>`).join("")}`);
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const shotDuring = async (navigate) => {
+        await ctx.page.goto(`http://127.0.0.1:${server.address().port}/`);
+        await snapshot();
+        await change(navigate);
+        const started = Date.now();
+        const { annotations = [] } = await call("content_take-screenshot", { outputPath: dir, annotate: true });
+        return { labels: annotations.length, ms: Date.now() - started };
+      };
+      const reloaded = await shotDuring(() => { setTimeout(() => location.reload(), 15); });
+      assert.ok(reloaded.labels < 12 && reloaded.ms < 5000, `${reloaded.labels} labels in ${reloaded.ms} ms`); // one label's 2 s at most
+      const same = await shotDuring(() => { setTimeout(() => { location.hash = "here"; }, 15); });
+      assert.strictEqual(same.labels, 12, "a #hash is not another page");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("an annotated screenshot does not give old refs a new meaning", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-refs-"));
     try {
@@ -576,6 +662,18 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("a script gets upstream's own map of the refs", async () => {
+    await open(button("Go", "x"));
+    const { result } = await call("execute", { code: 'return (await callTool("a11y_take-aria-snapshot", {})).refs;' });
+    assert.strictEqual(result.e1.role, "button");
+    assert.match(result.e1.selector, /^getByRole\(/);
+  });
+
+  test("a script's page.evaluate still refuses a second argument", async () => {
+    const answer = await call("execute", { code: "return await page.evaluate((a, b) => [a, b], 1, 2);" }).then((r) => JSON.stringify(r), (e) => e.message);
+    assert.match(answer, /Too many arguments/);
   });
 
   test("Playwright's own refs still work in a script", async () => {
