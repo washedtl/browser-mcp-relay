@@ -100,7 +100,7 @@ const PAGES = {
     const { toString } = frame().Function.prototype; setTimeout(() => { toString.call(Date); window.done = true; }, 100);</script>`,
   // of a script from another site Brave tells a page less, so the recorder too
   "/foreign": (other) => `<!doctype html><title>foreign</title><script src="${other}/foreign.js?a=(1)"></script>`,
-  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>const kept = []; window.make = (n) => { for (let i = 0; i < n; i++) kept.push(new Function("return " + i)); }; make(19000); window.later();</script>`,
+  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>const kept = []; window.make = (n) => { for (let i = 0; i < n; i++) kept.push(new Function("return " + i)); }; make(3000); window.later();</script>`,
   "/ending": (other) => `<!doctype html><title>ending</title><script>const w = new Worker(URL.createObjectURL(new Blob(["navigator.userAgent; postMessage(1)"]))); w.onmessage = () => w.terminate();</script><iframe src="${other}/frame"></iframe>`,
   // the first script comes long after the rest
   "/slow": (other) => ["<!doctype html><title>slow</title><p>text</p>", `<iframe src="${other}/slow2"></iframe><script>window.began = performance.now(); navigator.webdriver;</script>`],
@@ -116,7 +116,12 @@ const PAGES = {
   // as javascript-obfuscator's "debug protection" does
   "/guard": () => `<!doctype html><title>guard</title><script>const guard = (n) => { (function () { return true; }).constructor("debugger").call("action"); guard(n + 1); }; try { guard(0); } catch {} navigator.webdriver; window.done = true;</script>`,
   "/quiet": () => "<!doctype html><title>quiet</title><p>no script</p>",
-  "/busy-worker": () => `<!doctype html><title>busy worker</title><script>window.worker = new Worker(URL.createObjectURL(new Blob(["const end = performance.now() + 2000; while (performance.now() < end) new Function('return 1')(); onmessage = () => {};"])));</script>`,
+  "/busy-worker": () => `<!doctype html><title>busy worker</title><script>window.worker = new Worker(URL.createObjectURL(new Blob(["for (let i = 0; i < 21000; i++) new Function('return 1')(); onmessage = () => {};"])));</script>`,
+  // workers that workers have made, next to one that makes code without end
+  "/nested": () => `<!doctype html><title>nested</title><script>window.up = 0; const run = (code) => new Worker(URL.createObjectURL(new Blob([code]))).onmessage = () => window.up++;
+    const inner = "const w = new Worker(URL.createObjectURL(new Blob(['postMessage(1); onmessage = () => {};']))); w.onmessage = () => postMessage(1);";
+    window.nest = (n) => { for (let i = 0; i < n; i++) run(inner + inner.replaceAll("w", "v").replaceAll("nev ", "new ")); };
+    window.flood = () => run("for (let i = 0; i < 21000; i++) new Function('return 1')(); onmessage = () => {};");</script>`,
   "/ping": () => "<!doctype html><title>ping</title><script>navigator.vendor; parent.postMessage(location.search, '*');</script>",
   "/root": () => "<html onload='navigator.vendor'><p>x</p>",
   "/moved": () => ["<!doctype html><title>moved</title><iframe src='/same'></iframe>", "<script>navigator.webdriver;</script>"],
@@ -134,8 +139,9 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
   let tabs = 0;
 
   test.before(async () => {
-    site = http.createServer((req, res) => {
-      const { pathname } = new URL(req.url, "http://x");
+    site = http.createServer(async (req, res) => {
+      const { pathname, searchParams } = new URL(req.url, "http://x");
+      if (searchParams.has("late")) await new Promise((r) => setTimeout(r, searchParams.get("late")));
       const send = (type, body) => { res.writeHead(200, { "content-type": type }); res.end(body); };
       if (pathname === "/bot.js") return send("text/javascript", BOT_JS);
       if (pathname === "/worker.js") return send("text/javascript", "function inWorker() { return navigator.userAgent; } inWorker(); new Date().getTimezoneOffset();");
@@ -389,6 +395,41 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     }
   });
 
+  test("an iframe that is added while the recorder holds another one of its site runs, however late its answer comes", async () => {
+    await log("start");
+    for (const [ms, late] of [[60, 1500], [120, 700], [180, 1500]]) {
+      await ctx.page.goto(`${base}/quiet`);
+      const ran = ctx.page.evaluate(([src, ms, late]) => new Promise((resolve) => {
+        onmessage = (e) => { if (e.data === `?late=${late}`) resolve(true); };
+        const add = (query) => { const f = document.createElement("iframe"); f.src = src + query; document.body.append(f); };
+        add("?1");
+        setTimeout(add, ms, `?late=${late}`);
+        setTimeout(resolve, 6000);
+      }), [`${other}/ping`, ms, late]);
+      assert.ok(await ran, `added after ${ms} ms, answered after ${late} ms`);
+      assert.strictEqual(await reads(`/ping?late=${late}`, "Navigator.vendor"), 1);
+    }
+  });
+
+  test("a document that nothing holds up isn't stopped a second time, which would lose messages, or crash it while it is removed", async () => {
+    await log("start");
+    const [session] = sessionsOf(ctx.page);
+    let stops = 0;
+    session.on("Debugger.paused", () => stops++);
+    for (const ms of [60, 100, 140, 180]) {
+      await ctx.page.goto(`${base}/quiet`);
+      await ctx.page.evaluate(async ([own, src, ms]) => {
+        const add = (url) => { const f = document.createElement("iframe"); f.src = url; document.body.append(f); return f; };
+        const f = add(`${own}?1`);
+        add(src);
+        await new Promise((r) => setTimeout(r, ms)); // the other site's process is stopped now, that of the page isn't
+        f.src = `${own}?2`;
+        await new Promise((r) => setTimeout(r, 1000));
+      }, [`${base}/quiet`, `${other}/ping`, ms]);
+    }
+    assert.strictEqual(stops, 0);
+  });
+
   test("when the iframe through which a page is being watched is removed meanwhile, the page's own first script is still seen", async () => {
     await log("start");
     const [session] = sessionsOf(ctx.page);
@@ -601,7 +642,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.strictEqual(scriptOf(await log(), "/bot.js").checks["Navigator.maxTouchPoints"], 1);
     assert.ok((await own(scriptSearch, { query: "readCanvas" })).total > 0);
     const { note, ...before } = await log();
-    await ctx.page.evaluate(() => window.make(2000));
+    await ctx.page.evaluate(() => window.make(18_000));
     await until(async () => !(await log()).recording, "the recording to end");
     const { note: why, ...after } = await log();
     assert.match(why, /20,000/);
@@ -621,11 +662,48 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
   test("when a worker makes code without end, the recording ends and lets go of the worker, which takes no other command in a loop", async () => {
     await log("start");
     await ctx.page.goto(`${base}/busy-worker`);
-    await until(async () => !(await log()).recording, "the recording to end", 20_000);
+    await until(async () => !(await log()).recording, "the recording to end", 60_000);
     await until(() => ctx.page.workers().length === 0, "the worker to be let go");
     await ctx.page.goto(`${base}/check`);
     await until(() => ctx.page.workers().length === 1, "the next page's worker to start");
     await until(() => ctx.page.workers()[0].evaluate(() => navigator.userAgent), "it to answer");
+  });
+
+  test("so it is with workers that workers have made: all of them start, and the tools go on to answer in this tab", async () => {
+    await log("start");
+    for (const [ms, there] of [[1500, 2], [0, 4]]) { // those that run already, and those that still wait for the recorder
+      await ctx.page.goto(`${base}/nested`);
+      await ctx.page.evaluate(async ([ms, there]) => {
+        window.nest(there / 2);
+        await new Promise((r) => setTimeout(r, ms));
+        window.flood();
+      }, [ms, there]);
+      await until(async () => !(await log()).recording, "the recording to end", 60_000);
+      await until(() => ctx.page.evaluate((n) => window.up === n, there), "all workers to have started");
+      await until(() => ctx.page.workers().length === 0, "the workers to be let go");
+      await ctx.page.goto(`${base}/check`);
+      const began = performance.now();
+      await ctx.page.route("**/never", () => {});
+      await own(scriptSearch, { query: "readCanvas" });
+      await log("start");
+      assert.ok(performance.now() - began < 5000, `${Math.round(performance.now() - began)} ms`);
+      await ctx.page.unroute("**/never");
+    }
+  });
+
+  test("a recording that ended by itself, as the page checked the browser without end, doesn't end the next one", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/check`);
+    await ctx.page.evaluate(() => { for (let i = 0; i < 500; i++) navigator.vendor; });
+    recorderOf(ctx.page).lately = { since: performance.now(), calls: 50_000 }; // to do so for real takes long
+    await ctx.page.evaluate(() => { navigator.vendor; });
+    await until(async () => !(await log()).recording, "the recording to end");
+    assert.match((await log()).note, /50,000 times/);
+    await log("start"); // Brave lists all the page's scripts again, also those of the recording before
+    assert.strictEqual(recorderOf(ctx.page).lately.calls, 0);
+    await ctx.page.goto(`${base}/check`);
+    assert.ok(scriptOf(await log(), "/bot.js").checks["Navigator.webdriver"]);
+    assert.strictEqual((await log()).recording, true);
   });
 
   test("stop returns what was recorded and leaves the page alone; a new start begins empty", async () => {

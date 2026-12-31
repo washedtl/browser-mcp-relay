@@ -99,6 +99,8 @@ function notebook(own, secret, ours, most, functions) {
   const { then } = BrowserPromise.prototype;
   const place = globalThis.parent ? location : new Date(); // Brave crashes at a worker's location before the worker has started
   const { toString, getYear = toString } = place;
+  const { document } = globalThis; // none in a worker
+  const rootOf = document && getOwnPropertyDescriptor(Document.prototype, "documentElement").get;
   const property = (value) => ({ __proto__: null, value, configurable: true, writable: true });
   const theSites = property((_, sites) => sites);
   const enough = property(20);
@@ -191,6 +193,8 @@ function notebook(own, secret, ours, most, functions) {
     /** What to watch; last what watched() calls: when that is noted, the others are too. */
     functions: { __proto__: null, ...functions, "": getYear },
     url: globalThis.parent && location.href,
+    /** Whether nothing of the document has arrived yet. */
+    empty: () => !apply(rootOf, document, []),
     /** What was noted since the last time: {"Navigator.webdriver\n<caller()>": times}, as JSON. */
     take,
     /** The same, as soon as there is something. */
