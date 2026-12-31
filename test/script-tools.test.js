@@ -145,7 +145,7 @@ async function openRecorded(notes, answers, functions = ["Navigator.webdriver"])
   let start;
   let source;
   let told = false;
-  const { page, session } = fakePage({
+  const all = {
     "Page.addScriptToEvaluateOnNewDocument": (script) => { ({ source } = script); start = source.match(/sourceURL=(.*)/)[1]; return { identifier: "1" }; },
     "Runtime.evaluate": ({ expression }) => {
       if (expression.includes(".watched()")) return { result: { value: [true, "http://shop/"] } };
@@ -156,10 +156,23 @@ async function openRecorded(notes, answers, functions = ["Navigator.webdriver"])
     },
     "Runtime.getProperties": () => ({ result: [...functions, ""].map((name) => ({ name, value: { type: "function", objectId: name } })) }),
     ...answers,
-  });
+  };
+  const { page, session } = fakePage(all);
   await run(fingerprintLog, { action: "start" }, { page });
-  session.emit("Debugger.scriptParsed", parsed("start", start));
-  return { page, session, source, stop: () => session.emit("Debugger.paused", { callFrames: [{ location: { scriptId: "start" } }] }) };
+  const opens = (s) => s.emit("Debugger.scriptParsed", parsed("start", start));
+  const stops = (s) => s.emit("Debugger.paused", { callFrames: [{ location: { scriptId: "start" } }] });
+  opens(session);
+  /** An iframe of another site opens in it, and stops. */
+  const iframe = () => {
+    const manager = page._connection.toImpl().delegate._networkManager;
+    const { session: s } = fakePage(all);
+    manager._page.delegate = { _sessions: new Map([["main", { _client: s }]]) };
+    manager.addSession(s, undefined, false);
+    opens(s);
+    stops(s);
+    return s;
+  };
+  return { page, session, source, stop: () => stops(session), iframe };
 }
 
 test("fingerprint_log: a Brave that lets no function be watched is told of, not an empty log", async () => {
@@ -191,8 +204,17 @@ test("fingerprint_log: a page whose breakpoints take long starts after three sec
   const report = await run(fingerprintLog, {}, { page });
   assert.deepStrictEqual(report.pages[0].watchedLate, functions.slice(40));
   assert.match(report.note, /new tab/);
-  assert.ok(session.sent.indexOf("Runtime.queryObjects") < session.sent.indexOf("Debugger.setBreakpointOnFunctionCall"), "memory is freed first");
   await run(fingerprintLog, { action: "stop" }, { page });
+});
+
+test("fingerprint_log: memory is freed before a page or an iframe is watched, as Brave may still hold those before, which slows it down", async () => {
+  const { session, stop, iframe } = await openRecorded({});
+  stop();
+  for (const s of [session, iframe()]) {
+    await delay(20);
+    const [freed, watched] = ["Runtime.queryObjects", "Debugger.setBreakpointOnFunctionCall"].map((m) => s.sent.indexOf(m));
+    assert.ok(watched > 0 && freed > 0 && freed < watched, s.sent.join(" "));
+  }
 });
 
 test("fingerprint_log: the name of the notebook can't be told from that of its script, which a page may get to see", async () => {

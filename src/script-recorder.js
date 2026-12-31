@@ -316,7 +316,7 @@ class ScriptRecorder {
     const until = later ? Infinity : Date.now() + ARM_MS;
     const evaluate = async (code, inContext = contextId) => (await session.send("Runtime.evaluate", { expression: ours(code), contextId: inContext })).result.objectId;
     // finds nothing, but frees memory first; sometimes Brave still holds the page before
-    if (t.kind === "page" && !later) await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("({ __proto__: null })") });
+    if (t.kind !== "worker" && !later) await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("({ __proto__: null })") });
     const { result } = await session.send("Runtime.getProperties", { objectId: await evaluate(`${NOTES}.functions`), ownProperties: true });
     const functions = result.filter((p) => p.value?.type === "function");
     const last = functions.pop();

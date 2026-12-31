@@ -69,7 +69,7 @@ module.exports = {
         ? `Recording in tab ${tabId}. Pass this tabId on every call: open the page there now, then read. The tab has its own cookies and is not logged in anywhere; close it with tabs_close when done.`
         : "Recording starts with the next page: open or reload it now."),
       silent && `${silent} of the page's documents and workers gave no answer (a dialog is open, or their code is busy): what they checked lately is missing. Read again later.`,
-      has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. Against the first, start once more without a tabId (in broker mode that opens a new tab).",
+      has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. It helps to start once more without a tabId (in broker mode that opens a new tab).",
       has("stoppedWatching") && "stoppedWatching: called over 10,000 times in the page, and left alone from then on: later calls, also by other scripts, are not in the log.",
     ].filter(Boolean);
     return { content: [{ type: "text", text: JSON.stringify({ ...(action === "start" && hasOwnContext(tabId) && { tabId }), ...shorten(report), ...(notes.length && { note: notes.join(" ") }) }) }] };

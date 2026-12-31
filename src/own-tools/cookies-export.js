@@ -41,7 +41,7 @@ function domainMatches(cookieDomain, wanted) {
 module.exports = {
   name: "cookies_export",
   description:
-    "Export browser cookies as JSON (the profile's one cookie jar, shared by every tab and session). " +
+    "Export browser cookies as JSON (the profile's one cookie jar, shared by every tab and session, but not by a fingerprint_log tab). " +
     "Narrow with urls, domains or names; inline output is capped at maxBytes. " +
     "To save and restore a session, use outputPath here and cookies_import inputPath so values stay out of the conversation. " +
     `Cookies the cookie bridge copied from the user's Chrome have value "${BRIDGE_MANAGED_VALUE}" (name/domain/path/flags only); page scripts (execute) can still read non-HttpOnly values.`,
