@@ -14,11 +14,12 @@
 // and its workers (as network-recorder.js does). To be there first:
 //   page    a script of ours at the start of each document makes the notebook,
 //   iframe  and stops with `debugger` just before the site's first script runs,
-//           until the breakpoints are set. Not earlier: while a document is
-//           still being created a stop can crash Brave, and the memory of the
-//           page before is not free yet, all of which Brave goes through for
-//           each breakpoint. Documents of one process share the breakpoints, so
-//           only the first one has to stop.
+//           until the breakpoints are set. Not earlier: when a document that
+//           has no more than its <html> is removed during a stop, its process
+//           crashes, and with it all other iframes of that site; and the memory
+//           of the page before is not free yet, all of which Brave goes through
+//           for each breakpoint. Documents of one process share the breakpoints,
+//           so only the first one has to stop.
 //   worker  waits to be started anyway, and is started a moment later.
 
 "use strict";
@@ -35,10 +36,14 @@ const ASK = `${OWN}/ask`;
 const ours = (code, name = ASK) => `${code}\n//# sourceURL=${name}`;
 const NOTES = `_${randomUUID().replaceAll("-", "")}`; // not to be told from the others, which a stack may show
 const startScript = ({ kind, number }) => `const ${NOTES} = (${notebook})(${number}, "${NOTES}", "${OWN}", ${2 * MAX_CALLS}, (${collect})(${JSON.stringify(READS)}).functions);
-${kind === "worker" ? "" : `if (${kind === "page" ? "window === top" : "!frameElement"}) new MutationObserver((_, seen) => {
-  seen.disconnect();
-  for (let i = 0; i < 20 && !${NOTES}.watched(); i++) debugger; // again if a "go on" meant for the page before ends it
-}).observe(document, { childList: true });`}
+${kind === "worker" ? "" : `{
+  const find = document.querySelector.bind(document);
+  new MutationObserver((_, seen) => {
+    if (!find("script")) return;
+    seen.disconnect();
+    for (let i = 0; i < 20 && !${NOTES}.watched(); i++) debugger; // again if a "go on" meant for the page before ends it
+  }).observe(document, { childList: true, subtree: true });
+}`}
 //# sourceURL=${START}`;
 
 const MAX_PAGES = 5;
@@ -293,7 +298,7 @@ class ScriptRecorder {
     const owner = byNumber.get(Number(number));
     if (!owner) return;
     owner.session.send("Debugger.removeBreakpoint", { breakpointId: owner.breakpoints[name] }).catch(() => {});
-    if (name) for (const { page } of [t, owner]) page.stopped.add(name);
+    for (const { page } of [t, owner]) page.stopped.add(name || (t.kind === "worker" ? "Date.getYear()" : "Location.toString()")); // the nameless one: see notebook()
   }
 
   /** Once for each document of the session's own frame; those of the same site inside it have the breakpoints too. */
@@ -349,9 +354,8 @@ class ScriptRecorder {
     book.read = async (how) => this.add(book, JSON.parse(await ask(`${NOTES}.${how}()`, how === "next")));
     this.books.add(book);
     try {
-      const [watched, url] = await ask(`[${NOTES}.watched(), ${NOTES}.url]`);
-      if (top && t.kind === "page") page.url = address(url);
-      if ((top && watched) || t.kind === "iframe") this.armLater(t, book.contextId);
+      if (top && t.kind === "page") page.url = address(await ask(`${NOTES}.url`));
+      if (top || t.kind === "iframe") this.armLater(t, book.contextId);
       while (this.targets.get(t.session) === t) await book.read("next");
     } catch { // the document, iframe or worker is gone
       if (t.session._closed) this.ended(t.session);

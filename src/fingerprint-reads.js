@@ -141,13 +141,14 @@ function notebook(own, secret, ours, most, functions) {
     return "";
   }
 
+  /** Whether that was the last call of it to go through. */
+  const count = (name) => (calls[name] = (calls[name] || 0) + 1) === most;
   let write = (name) => {
     const key = `${name}\n${caller()}`;
     notes[key] = (notes[key] || 0) + 1;
     some = true;
     if (tell) tell();
-    calls[name] = (calls[name] || 0) + 1;
-    return calls[name] === most;
+    return count(name);
   };
   // An iframe of the same origin writes in the notebook of its parent, as a page may take the functions of one
   // it makes for that and remove it at once. The breakpoint on location.toString, which no page can replace,
@@ -174,7 +175,7 @@ function notebook(own, secret, ours, most, functions) {
       if (!from || (!name && session === own)) from = session;
       if (name) return session === from && write(name);
       if (said === secret) receive(write);
-      return false;
+      return count(name);
     },
     /**
      * Whether the breakpoints are set, by whichever session. Those of one
