@@ -495,6 +495,20 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     await log("start");
     assert.strictEqual(await look(), before);
     assert.strictEqual(await sum("Navigator.webdriver"), 4);
+
+    // on a slow computer: the recorder's first question reaches a document when its traps are on already
+    const kind = Object.getPrototypeOf(sessionsOf(ctx.page)[0]);
+    const { send } = kind;
+    kind.send = async function (method, params) {
+      if (method === "Runtime.evaluate") await new Promise((r) => setTimeout(r, 150));
+      return send.call(this, method, params);
+    };
+    try {
+      assert.strictEqual(await look(), before);
+      assert.strictEqual(await sum("Navigator.webdriver"), 4);
+    } finally {
+      kind.send = send;
+    }
   });
 
   test("Brave has every feature on the list, so that none goes unwatched after an update", async () => {

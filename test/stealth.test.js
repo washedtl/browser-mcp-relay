@@ -146,6 +146,7 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
         assert.deepStrictEqual(got.worker.leaks, {}, label);
         assert.deepStrictEqual(comparable(got), comparable(expected), label);
       }
+      await recorderOf(recorded).readAll();
       const checks = recorderOf(recorded).report().pages[0].scripts.map((s) => [s.script.replace(/^blob:.*/, "blob:"), s.in, s.checks["Navigator.webdriver"] || s.checks["WorkerNavigator.userAgent"]]);
       assert.ok(checks.some(([script, where, n]) => script === `${base}/probe.js` && !where && n === 2), JSON.stringify(checks));
       assert.ok(checks.some(([script, where, n]) => script === "blob:" && where === "worker" && n === 1), JSON.stringify(checks));

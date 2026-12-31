@@ -336,8 +336,9 @@ class ScriptRecorder {
   /** Reads a notebook as it is written, until its document is gone. */
   async follow(book, top) {
     const { t, page } = book;
-    const ask = async (code) => (await t.session.send("Runtime.evaluate", { expression: ours(code), contextId: book.contextId, awaitPromise: true, returnByValue: true })).result.value;
-    book.read = async (how) => this.add(book, JSON.parse(await ask(`${NOTES}.${how}()`)));
+    // to wait for an answer that is no promise, Brave would look for a `then` on it, which a page can notice
+    const ask = async (code, awaitPromise = false) => (await t.session.send("Runtime.evaluate", { expression: ours(code), contextId: book.contextId, awaitPromise, returnByValue: true })).result.value;
+    book.read = async (how) => this.add(book, JSON.parse(await ask(`${NOTES}.${how}()`, how === "next")));
     this.books.add(book);
     try {
       const [watched, url] = await ask(`[${NOTES}.watched(), ${NOTES}.url]`);
