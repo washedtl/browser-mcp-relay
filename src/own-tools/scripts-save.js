@@ -39,6 +39,7 @@ module.exports = {
     if (there.length) return errorResult(`scripts_save: ${folder} is not empty; name a new folder`);
 
     const rows = new Map(); // what makes a script the same as another → its row in the index
+    const until = Date.now() + waitMs;
     const save = (session) => withScripts(page, session, async (scripts) => {
       const rowOf = new Map(); // scriptId → row
       const queue = [];
@@ -47,13 +48,13 @@ module.exports = {
         let row = rows.get(key);
         if (row) row.copies = (row.copies || 1) + 1;
         else {
-          rows.set(key, row = { file: fileName(rows.size + 1, s), ...(s.url && s.kind !== "wasm" && { url: address(s.url).slice(0, MAX_URL_CHARS) }), kind: s.kind, ...(s.in && { in: s.in }), madeBy: rowOf.get(s.madeBy)?.file });
+          rows.set(key, row = { file: fileName(rows.size + 1, s), ...(s.url && s.kind !== "wasm" && { url: address(s.url).slice(0, MAX_URL_CHARS) }), kind: s.kind, ...(s.in && { in: s.in }), madeBy: rowOf.get(s.madeBy) });
           queue.push([s, row]);
         }
         rowOf.set(s.scriptId, row);
       }
       await Promise.all(Array.from({ length: PARALLEL }, async () => {
-        for (let next = queue.shift(); next; next = queue.shift()) {
+        for (let next = queue.shift(); next && Date.now() < until; next = queue.shift()) {
           const [{ scriptId }, row] = next;
           const got = await session.send("Debugger.getScriptSource", { scriptId }).catch(() => null); // no longer in memory
           if (!got) continue;
@@ -68,7 +69,7 @@ module.exports = {
     const saved = await Promise.all(sessions.map((s) => within(waitMs, save(s)).then(() => true, (e) => { failed ||= e; return false; })));
     if (!saved.includes(true)) return errorResult(`scripts_save: nothing saved: ${failed.message}`);
 
-    const index = [...rows.values()].filter((r) => r.bytes !== undefined);
+    const index = [...rows.values()].filter((r) => r.bytes !== undefined).map((r) => ({ ...r, madeBy: r.madeBy?.bytes === undefined ? undefined : r.madeBy.file }));
     await writeExclusive(path.join(folder, "index.json"), `[\n${index.map((r) => JSON.stringify(r)).join(",\n")}\n]\n`);
     const kinds = {};
     for (const r of index) kinds[r.kind] = (kinds[r.kind] || 0) + 1;

@@ -13,7 +13,7 @@ const MAX_URL_CHARS = 300;
 /** The report, shortened to what fits: the newest page first, and of each page the scripts that check the most. */
 function shorten({ pages, ...report }) {
   let left = MAX_RESULT_CHARS;
-  const shown = pages.toReversed().map(({ url, scripts }) => {
+  const shown = pages.toReversed().map(({ url, scripts, ...rest }) => {
     const fits = [];
     for (const s of scripts) {
       const row = { ...s, script: fitJson(s.script, MAX_URL_CHARS).text };
@@ -21,7 +21,7 @@ function shorten({ pages, ...report }) {
       if (left < 0) break;
       fits.push(row);
     }
-    return { url: fitJson(url, MAX_URL_CHARS).text, scripts: fits, ...(fits.length < scripts.length && { notShown: `${scripts.length - fits.length} scripts with fewer checks` }) };
+    return { url: fitJson(url, MAX_URL_CHARS).text, scripts: fits, ...rest, ...(fits.length < scripts.length && { notShown: `${scripts.length - fits.length} scripts with fewer checks` }) };
   });
   return { ...report, pages: shown.toReversed() };
 }
@@ -30,7 +30,7 @@ module.exports = {
   name: "fingerprint_log",
   description:
     "Record which script of a site checks what about the browser (navigator, screen, canvas, WebGL, audio, fonts, …), as bot checks do; also in iframes, workers and generated code. " +
-    "start, open or reload the page, then read. Slows such calls by milliseconds, so stop when done.",
+    "start, open or reload the page, then read. Slows the page a little, so stop when done.",
   inputSchema: {
     type: "object",
     properties: {
@@ -48,11 +48,12 @@ module.exports = {
       }
     }
     const recorder = recorderOf(page);
-    if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab; call it with action: "start", then open or reload the page');
+    if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab; open the page, call this with action: "start", and reload the page');
     if (action === "stop") await recorder.stop();
-    return { content: [{ type: "text", text: JSON.stringify({
-      ...shorten(recorder.report()),
-      ...(action === "start" && { note: "Recording. Open or reload the page now: only then are the checks of its first scripts seen." }),
-    }) }] };
+    if (action === "read") await recorder.readAll();
+    const report = recorder.report();
+    const note = action === "start" ? "Recording starts with the next page: open or reload it now."
+      : report.pages.some((p) => p.watchedLate) && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory. In a new tab (tabs_new, then start, then open the page) all are.";
+    return { content: [{ type: "text", text: JSON.stringify({ ...shorten(report), ...(note && { note }) }) }] };
   },
 };

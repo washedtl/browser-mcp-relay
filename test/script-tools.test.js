@@ -54,55 +54,105 @@ test("scripts_save: whatever a script's URL has in it, its file is in the folder
 test("scripts_save: a script that is gone is left out; a page that gives no answer is an error", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-gone-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const two = (_, session) => { for (const id of ["1", "2"]) session.emit("Debugger.scriptParsed", parsed(id, `http://a/${id}.js`)); return {}; };
+  const two = (_, session) => { for (const id of ["1", "2"]) session.emit("Debugger.scriptParsed", parsed(id, `http://a/${id}.js`, id === "2" && { stackTrace: { callFrames: [{ scriptId: "1" }] } })); return {}; };
   const gone = fakePage({ "Debugger.enable": two, "Debugger.getScriptSource": ({ scriptId }) => { if (scriptId === "1") throw new Error("No script for id"); return { scriptSource: "" }; } });
   const r = await run(scriptsSave, { outputDir: path.join(tmp, "a") }, { page: gone.page });
   assert.deepStrictEqual([r.files, fs.readdirSync(r.folder)], [1, ["002-2.js", "index.json"]], "an empty script is a script");
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(r.folder, "index.json"), "utf8"))[0].madeBy, undefined, "no file by that name");
   const stuck = fakePage({ "Debugger.enable": () => new Promise(() => {}) });
   assert.match((await run(scriptsSave, { outputDir: path.join(tmp, "b") }, { page: stuck.page, waitMs: 50 })).error, /nothing saved: no answer within/);
 });
 
+test("scripts_save: a frame or worker that gives no answer is told of; the others are saved", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-part-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { page, session } = fakePage({ "Debugger.enable": (_, s) => { s.emit("Debugger.scriptParsed", parsed("1", "http://a/1.js")); return {}; }, "Debugger.getScriptSource": () => ({ scriptSource: "x" }) });
+  const { session: stuck } = fakePage({ "Debugger.enable": () => new Promise(() => {}) });
+  page._connection.toImpl().delegate._networkManager._sessions.set(stuck, { session: stuck, isMain: false });
+  const r = await run(scriptsSave, { outputDir: path.join(tmp, "out") }, { page, waitMs: 100 });
+  assert.strictEqual(r.files, 1);
+  assert.match(r.note, /1 of 2 frames and workers gave no answer/);
+  assert.ok(session.sent.includes("Debugger.disable"));
+});
+
+test("scripts_save: when it gives up it writes no more", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-late-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { page } = fakePage({
+    "Debugger.enable": (_, session) => { for (let i = 0; i < 400; i++) session.emit("Debugger.scriptParsed", parsed(String(i), `http://a/${i}.js`)); return {}; },
+    "Debugger.getScriptSource": () => new Promise((r) => { setTimeout(r, 20, { scriptSource: "x" }); }),
+  });
+  const outputDir = path.join(tmp, "late");
+  assert.match((await run(scriptsSave, { outputDir }, { page, waitMs: 100 })).error, /nothing saved|not all/);
+  await new Promise((r) => setTimeout(r, 100));
+  const files = fs.readdirSync(outputDir).length;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.strictEqual(fs.readdirSync(outputDir).length, files);
+});
+
 test("fingerprint_log: a page that gives no answer is an error at once, and nothing is recorded there", async () => {
-  const { page } = fakePage({ "Runtime.evaluate": () => new Promise(() => {}) });
+  const { page } = fakePage({ "Debugger.enable": () => new Promise(() => {}) });
   const started = Date.now();
   assert.match((await run(fingerprintLog, { action: "start" }, { page, waitMs: 50 })).error, /not started: no answer within/);
   assert.ok(Date.now() - started < 2000);
   assert.strictEqual((await run(fingerprintLog, {}, { page })).recording, false);
 });
 
-const WATCHABLE = {
-  "Runtime.evaluate": () => ({ result: { objectId: "list" } }),
-  "Runtime.getProperties": () => ({ result: ["Navigator.webdriver", "Screen.width"].map((name) => ({ name, value: { type: "function", objectId: name } })) }),
-  "Debugger.setBreakpointOnFunctionCall": ({ objectId }) => ({ breakpointId: `b:${objectId}` }),
-};
+/** A recorded page that opens: our script at its start runs and stops it. `notes` is what its notebook then has. */
+async function openRecorded(notes, answers) {
+  let start;
+  let told = false;
+  const { page, session } = fakePage({
+    "Page.addScriptToEvaluateOnNewDocument": ({ source }) => { start = source.match(/sourceURL=(.*)/)[1]; return { identifier: "1" }; },
+    "Runtime.evaluate": ({ expression }) => {
+      if (expression.includes(".watched()")) return { result: { value: [true, false, "http://shop/"] } };
+      if (!expression.includes(".next()")) return { result: { objectId: "o", value: "{}" } };
+      if (told) return new Promise(() => {});
+      told = true;
+      return { result: { value: JSON.stringify(notes) } };
+    },
+    "Runtime.getProperties": () => ({ result: ["Navigator.webdriver", ""].map((name) => ({ name, value: { type: "function", objectId: name } })) }),
+    ...answers,
+  });
+  await run(fingerprintLog, { action: "start" }, { page });
+  session.emit("Debugger.scriptParsed", parsed("start", start));
+  return { page, session, stop: () => session.emit("Debugger.paused", { callFrames: [{ location: { scriptId: "start" } }] }) };
+}
 
-test("fingerprint_log: a Brave that lets no function be watched is an error, not an empty log", async () => {
-  const { page } = fakePage({ ...WATCHABLE, "Debugger.setBreakpointOnFunctionCall": () => { throw new Error("'Debugger.setBreakpointOnFunctionCall' wasn't found"); } });
-  assert.match((await run(fingerprintLog, { action: "start" }, { page })).error, /not started: .*wasn't found/);
+test("fingerprint_log: a Brave that lets no function be watched is told of, not an empty log", async () => {
+  const { page, session, stop } = await openRecorded({}, { "Debugger.setBreakpointOnFunctionCall": () => { throw new Error("'Debugger.setBreakpointOnFunctionCall' wasn't found"); } });
+  stop();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match((await run(fingerprintLog, {}, { page })).pages[0].notWatched, /wasn't found/);
+  assert.ok(session.sent.includes("Debugger.resume"), "and the page goes on");
 });
 
-test("fingerprint_log: a page that stops at a call while the recording ends goes on, and the call is not counted", async () => {
-  const atEnd = (_, session) => { session.emit("Debugger.paused", { callFrames: [{ location: { scriptId: "1" } }], hitBreakpoints: ["b:Screen.width"] }); return {}; };
-  const { page, session } = fakePage({ ...WATCHABLE, "Debugger.disable": atEnd });
-  await run(fingerprintLog, { action: "start" }, { page });
+test("fingerprint_log: a page that is busy, or behind a dialog, is read as far as it is known", async () => {
+  const { page, session } = await openRecorded({ "Navigator.webdriver\nh1": 1 });
   session.emit("Debugger.scriptParsed", parsed("1", "http://a/1.js"));
-  assert.deepStrictEqual((await run(fingerprintLog, { action: "stop" }, { page })).pages[0].scripts, []);
+  await new Promise((r) => setTimeout(r, 20));
+  session.send = () => new Promise(() => {});
+  const started = Date.now();
+  assert.deepStrictEqual((await run(fingerprintLog, {}, { page })).pages[0].scripts, [{ script: "http://a/1.js", checks: { "Navigator.webdriver": 1 } }]);
+  assert.ok(Date.now() - started < 5000);
+});
+
+test("fingerprint_log: a page that stops while the recording ends goes on", async () => {
+  const { page, session } = fakePage({ "Debugger.disable": (_, s) => { s.emit("Debugger.paused", { callFrames: [{ location: { scriptId: "1" } }] }); return {}; } });
+  await run(fingerprintLog, { action: "start" }, { page });
+  await run(fingerprintLog, { action: "stop" }, { page });
   assert.ok(session.sent.includes("Debugger.resume"));
   assert.strictEqual(session.listenerCount("Debugger.paused"), 0);
 });
 
 test("fingerprint_log: a report over 30,000 characters keeps the newest page and the scripts that check the most", async () => {
-  const { page, session } = fakePage(WATCHABLE);
-  await run(fingerprintLog, { action: "start" }, { page });
-  const reads = (scriptId, ...names) => session.emit("Debugger.paused", { callFrames: [{ location: { scriptId } }], hitBreakpoints: names.map((n) => `b:${n}`) });
-  for (let i = 0; i < 500; i++) {
-    session.emit("Debugger.scriptParsed", parsed(String(i), `http://a/${i}/${"x".repeat(1000)}.js`));
-    reads(String(i), "Screen.width", ...(i === 400 ? ["Navigator.webdriver"] : []));
-  }
+  const notes = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`Screen.width\nh${i}`, 1]));
+  const { page, session } = await openRecorded({ ...notes, "Navigator.webdriver\nh400": 1 });
+  for (let i = 0; i < 500; i++) session.emit("Debugger.scriptParsed", parsed(String(i), `http://a/${i}/${"x".repeat(1000)}.js`));
+  await new Promise((r) => setTimeout(r, 20));
   const text = (await fingerprintLog.handler({}, { page })).content[0].text;
   assert.ok(text.length < 32_000, `${text.length} characters`);
   const [{ scripts, notShown }] = JSON.parse(text).pages;
   assert.ok(scripts[0].script.startsWith("http://a/400/"));
   assert.strictEqual(notShown, `${500 - scripts.length} scripts with fewer checks`);
-  assert.strictEqual(session.sent.filter((m) => m === "Debugger.resume").length, 500, "the page goes on after each");
 });

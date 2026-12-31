@@ -19,6 +19,7 @@ const fingerprintLog = require("../src/own-tools/fingerprint-log.js");
 const scriptsSave = require("../src/own-tools/scripts-save.js");
 const scriptSearch = require("../src/own-tools/script-search.js");
 const { READS, collect } = require("../src/fingerprint-reads.js");
+const { sessionsOf } = require("../src/script-recorder.js");
 
 const WASM = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11];
 
@@ -35,12 +36,45 @@ const PAGES = {
   "/check": (other) => `<!doctype html><title>shop</title><script>function inline() { return navigator.language; } inline();</script><script src="/bot.js?v=1"></script>
     <script>new Worker("/worker.js")</script><iframe src="/same"></iframe><iframe src="${other}/frame"></iframe>`,
   "/same": () => "<script>function inSameSite() { return navigator.vendor; } inSameSite();</script>",
-  "/frame": () => "<script>function inOtherSite() { return navigator.platform; } inOtherSite();</script>",
+  "/frame": () => "<script>function inOtherSite() { return navigator.platform; } inOtherSite(); onmessage = () => navigator.vendor;</script>",
   "/loop": () => `<!doctype html><title>loop</title><script>const t = performance.now(); for (let i = 0; i < 20000; i++) screen.width; window.loopMs = performance.now() - t; navigator.userAgent; window.again = () => screen.width;</script>`,
   // an iframe of another site, touched before it has loaded: a recorder that pauses in it crashes the page
   "/frames": (other) => `<!doctype html><title>frames</title><script>let n = 0; const t = setInterval(() => { if (n++ === 40) { clearInterval(t); window.done = true; return; }
     const f = document.createElement("iframe"); f.src = "${other}/frame?" + n; document.body.append(f); try { f.contentWindow.navigator.platform; } catch {} }, 8);</script>`,
   "/many": () => "<!doctype html><title>many</title><script>for (let i = 0; i < 30; i++) new Function('return 1 + 1')();</script>",
+  // they share one process, in which Brave can only be stopped once at a time
+  "/crowd": (other) => `<!doctype html><title>crowd</title><body><script>for (let i = 0; i < 20; i++) { const f = document.createElement("iframe"); f.src = "${other}/frame?" + i; document.body.append(f); }</script>`,
+  "/again": () => "<script>navigator.vendor; if (!location.search) setTimeout(() => location.assign('?2'), 200);</script>",
+  "/iframe": (other) => `<!doctype html><title>iframe</title><iframe src="${other}/again"></iframe>`,
+  // tens of MB, all of which Brave goes through for each function it is told to watch
+  "/heavy": () => "<!doctype html><title>heavy</title><script>navigator.webdriver; window.keep = []; for (let i = 0; i < 600000; i++) window.keep.push({ a: i, b: [i], f: null });</script>",
+  "/nosy": () => `<!doctype html><title>nosy</title><script>window.seen = []; const { getOwnPropertyDescriptor } = Object;
+    Object.getOwnPropertyDescriptor = function (...a) { window.seen.push("getOwnPropertyDescriptor"); return getOwnPropertyDescriptor(...a); };
+    Error.prepareStackTrace = (e, frames) => { window.seen.push("a stack of " + frames.length); return "mine"; }; Error.stackTraceLimit = 3;
+    window.ownStack = () => [new Error().stack, Error.stackTraceLimit, window.seen.splice(0).length];
+    navigator.webdriver; Function.prototype.toString.call(Date);</script>`,
+  // its own hook for stacks, which nobody can take away for a moment
+  "/locked": () => `<!doctype html><title>locked</title><script>window.seen = []; Object.defineProperty(Error, "prepareStackTrace", { value() { window.seen.push(1); } }); navigator.webdriver; navigator.webdriver;</script>`,
+  "/frozen": () => "<!doctype html><title>frozen</title><script>Object.freeze(Error); navigator.webdriver; navigator.webdriver;</script>",
+  // no debugger can be there before it starts
+  "/sandbox": () => "<!doctype html><title>sandbox</title><iframe sandbox='allow-scripts' srcdoc='<script>navigator.vendor</script>'></iframe><script>navigator.webdriver</script>",
+  // each side reads all the time while the other one sends
+  "/talk": (other) => `<!doctype html><title>talk</title><script>window.got = 0; onmessage = (e) => { if (e.data === "n") window.got++; else window.theirs = e.data; };
+    setInterval(() => { for (let i = 0; i < 20; i++) navigator.userAgent; }, 1);</script><iframe src="${other}/talk2"></iframe>
+    <script>window.send = async () => { for (let i = 0; i < 300; i++) { frames[0].postMessage("n", "*"); await new Promise((r) => setTimeout(r, 1)); } frames[0].postMessage("how many", "*"); };</script>`,
+  "/talk2": () => `<script>let got = 0; onmessage = (e) => { if (e.data === "n") { got++; parent.postMessage("n", "*"); } else parent.postMessage(got, "*"); };
+    setInterval(() => { for (let i = 0; i < 20; i++) navigator.userAgent; }, 1);</script>`,
+  // iframes that are gone again before they have loaded
+  "/brief": (other) => `<!doctype html><title>brief</title><body><script>let n = 0; const t = setInterval(() => { if (n++ === 30) { clearInterval(t); window.done = true; return; }
+    const f = document.createElement("iframe"); f.src = "${other}/frame?" + n; document.body.append(f); setTimeout(() => f.remove(), n % 5 * 10); }, 15);</script>`,
+  // the browser's functions taken from an iframe made for that, which the page itself could not have changed
+  "/borrow": (other) => `<!doctype html><title>borrow</title><body><script>
+    const frame = (src, keep) => { const f = document.createElement("iframe"); if (src) f.src = src; document.body.append(f); const w = f.contentWindow; if (!keep) f.remove(); return w; };
+    frame("", true).navigator.platform; frame("/same").navigator.vendor; frame("${other}/frame", true).navigator.language;
+    const { toString } = frame().Function.prototype; setTimeout(() => { toString.call(Date); window.done = true; }, 100);</script>`,
+  // of a script from another site Brave tells a page less, so the recorder too
+  "/foreign": (other) => `<!doctype html><title>foreign</title><script src="${other}/foreign.js?a=(1)"></script>`,
+  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>for (let i = 0; i < 20100; i++) new Function("return " + i); window.later();</script>`,
   "/quiet": () => "<!doctype html><title>quiet</title><p>no script</p>",
   "/debugger": () => "<!doctype html><title>debugger</title><script>for (let i = 0; i < 20; i++) { debugger; } navigator.webdriver; window.done = true;</script>",
 };
@@ -61,6 +95,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
       const send = (type, body) => { res.writeHead(200, { "content-type": type }); res.end(body); };
       if (pathname === "/bot.js") return send("text/javascript", BOT_JS);
       if (pathname === "/worker.js") return send("text/javascript", "function inWorker() { return navigator.userAgent; } inWorker(); new Date().getTimezoneOffset();");
+      if (pathname === "/foreign.js") return send("text/javascript", "navigator.onLine; for (const n of [1, 2]) new Function('return navigator.maxTouchPoints + ' + n)(); (0, eval)(\"eval('navigator.deviceMemory')\");");
       if (PAGES[pathname]) return send("text/html", PAGES[pathname](other));
       return send("text/html", `<!doctype html><title>${pathname}</title><script>navigator.webdriver</script>`);
     });
@@ -97,6 +132,8 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
   }
   /** The latest page's entry for the script whose name contains `part`. */
   const scriptOf = (report, part) => report.pages.at(-1).scripts.find((s) => s.script.includes(part));
+  /** How often the latest page's scripts read it, all together. */
+  const sum = async (name) => (await log()).pages.at(-1).scripts.reduce((n, s) => n + (s.checks[name] || 0), 0);
   const reads = (part, name) => until(async () => scriptOf(await log(), part)?.checks[name], `${name} read by ${part}`);
 
   test("which script read what, from the page's first script on", async () => {
@@ -136,34 +173,73 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.strictEqual(scriptOf(report, "/bot.js").in, undefined);
   });
 
-  test("a loop of 20,000 reads doesn't stop the page, and its count is marked as too low", async () => {
+  test("iframes that start at the same time in one process are all watched from their first script on", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/crowd`);
+    await until(async () => (await sum("Navigator.platform")) === 20, "every iframe's read", 15_000);
+  });
+
+  test("an iframe of another site that goes on to a next document is watched there too", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/iframe`);
+    assert.strictEqual(await reads("/again", "Navigator.vendor"), 1);
+    assert.strictEqual(await reads("/again?2", "Navigator.vendor"), 1);
+  });
+
+  test("a resume meant for the page before doesn't start a page that isn't watched yet", async () => {
+    const [session] = sessionsOf(ctx.page);
+    session.on("Debugger.paused", () => session.send("Debugger.resume").catch(() => {}));
+    await log("start");
+    await ctx.page.goto(`${base}/check`);
+    assert.deepStrictEqual(scriptOf(await log(), "/check (inline").checks, { "Navigator.language": 1 });
+  });
+
+  test("a page with a lot in memory: start leaves it alone, and the next page is watched without a long stop", async () => {
+    await ctx.page.goto(`${base}/heavy`);
+    const began = Date.now();
+    await log("start");
+    await ctx.page.evaluate(() => 1);
+    assert.ok(Date.now() - began < 1500, `start took ${Date.now() - began} ms`);
+    for (let i = 0; i < 3; i++) { // more often than not Brave still holds the heavy one
+      const t = Date.now();
+      await ctx.page.goto(`${base}/page${i}`);
+      assert.ok(Date.now() - t < 8000, `the next page took ${Date.now() - t} ms`);
+      const report = await log();
+      const { watchedLate } = report.pages.at(-1);
+      assert.ok(scriptOf(report, `/page${i}`)?.checks["Navigator.webdriver"] || watchedLate.includes("Navigator.webdriver"), JSON.stringify(report));
+      assert.strictEqual(/new tab/.test(report.note), report.pages.some((p) => p.watchedLate));
+      await until(async () => { await ctx.page.evaluate(() => Function.prototype.toString.call(Date)); return sum("Function.toString()"); }, "the last of the list to be watched");
+      await ctx.page.goto(`${base}/heavy`);
+    }
+  });
+
+  test("a loop of 20,000 reads is counted in full, and doesn't take the page long", async () => {
     await log("start");
     await ctx.page.goto(`${base}/loop`);
     const ms = await ctx.page.evaluate(() => window.loopMs);
-    assert.ok(ms < 1500, `the loop took ${ms} ms`);
-    const report = await log();
-    assert.ok(scriptOf(report, "/loop").checks["Screen.width"] >= 1);
-    assert.deepStrictEqual(report.countsTooLow, ["Screen.width"]);
-    assert.strictEqual(scriptOf(report, "/loop").checks["Navigator.userAgent"], 1, "what comes after the loop is seen");
+    assert.ok(ms < 3000, `the loop took ${ms} ms`);
+    assert.deepStrictEqual(scriptOf(await log(), "/loop").checks, { "Screen.width": 20_000, "Navigator.userAgent": 1 });
   });
 
-  test("a function that was too busy is watched again a moment later", async () => {
+  test("messages between the page and an iframe of another site all arrive", async () => {
     await log("start");
-    await ctx.page.goto(`${base}/loop`);
-    await new Promise((r) => setTimeout(r, 600));
-    const before = scriptOf(await log(), "/loop").checks["Screen.width"];
-    await ctx.page.evaluate(() => window.again());
-    await until(async () => scriptOf(await log(), "/loop").checks["Screen.width"] > before, "the later read");
+    await ctx.page.goto(`${base}/talk`);
+    await ctx.page.evaluate(() => window.send());
+    await ctx.page.waitForFunction(() => window.theirs !== undefined);
+    assert.deepStrictEqual(await ctx.page.evaluate(() => [window.theirs, window.got]), [300, 300]);
   });
 
-  test("a page whose iframes are touched while they load doesn't crash", async () => {
+  test("a page whose iframes are touched while they load, or soon removed, doesn't crash; also not with an init script that reads", async () => {
     let crashed = false;
     ctx.page.on("crash", () => { crashed = true; });
+    await ctx.page.addInitScript(() => { window.early = navigator.webdriver; });
     await log("start");
-    await ctx.page.goto(`${base}/frames`);
-    await ctx.page.waitForFunction(() => window.done, null, { timeout: 15_000 });
+    for (const pathname of ["/frames", "/brief"]) {
+      await ctx.page.goto(`${base}${pathname}`);
+      await ctx.page.waitForFunction(() => window.done, null, { timeout: 15_000 });
+      if (pathname === "/frames") assert.ok(scriptOf(await log(), "/frames").checks["Navigator.platform"] >= 1);
+    }
     assert.strictEqual(crashed, false);
-    assert.ok(scriptOf(await log(), "/frames").checks["Navigator.platform"] >= 1);
   });
 
   test("the pages before the open one are kept, the last five in all", async () => {
@@ -182,12 +258,96 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.ok(scriptOf(await log(), "/bot.js").checks["Navigator.webdriver"]);
   });
 
-  test("started on a page that is open already, it records from there on", async () => {
-    await ctx.page.goto(`${base}/check`);
+  test("started on a page that is open already, it runs nothing there, and records the iframes and workers that come later", async () => {
+    await ctx.page.goto(`${base}/nosy`);
     const started = await log("start");
     assert.match(started.note, /reload/i);
-    await ctx.page.evaluate(() => window.later());
-    assert.deepStrictEqual(scriptOf(await log(), "/bot.js").checks, { "Navigator.maxTouchPoints": 1 });
+    assert.deepStrictEqual(await ctx.page.evaluate(() => window.seen), []);
+    await ctx.page.evaluate((src) => { const f = document.createElement("iframe"); f.src = src; document.body.append(f); }, `${other}/frame`);
+    assert.strictEqual(await reads(`${other}/frame`, "Navigator.platform"), 1);
+    await ctx.page.reload();
+    assert.deepStrictEqual(await ctx.page.evaluate(() => window.ownStack()), ["mine", 3, 1], "its own error, its own limit, and only its own stack seen");
+    assert.deepStrictEqual(scriptOf(await log(), "/nosy").checks, { "Navigator.webdriver": 1, "Function.toString()": 1 });
+  });
+
+  /** Whether a new document in the tab still gets a script of the recorder's. */
+  const leftInTab = async () => {
+    const cdp = await ctx.page.context().newCDPSession(ctx.page);
+    const names = [];
+    cdp.on("Debugger.scriptParsed", (e) => names.push(e.url));
+    await cdp.send("Debugger.enable");
+    names.length = 0; // those of the page that is open
+    await ctx.page.goto(`${base}/quiet`);
+    await cdp.detach();
+    return names.some((n) => n.endsWith("/start"));
+  };
+
+  test("stop, and a start that failed, leave nothing in the tab", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/quiet`);
+    assert.strictEqual(await leftInTab(), true, "the check itself works");
+    await log("stop");
+    assert.strictEqual(await leftInTab(), false);
+
+    const dialog = new Promise((r) => { ctx.page.once("dialog", r); });
+    ctx.page.evaluate(() => alert("busy")).catch(() => {});
+    await dialog;
+    const failed = await fingerprintLog.handler({ action: "start" }, { page: ctx.page, waitMs: 300 });
+    assert.strictEqual(failed.isError, true);
+    await (await dialog).dismiss();
+    await until(async () => !(await leftInTab()), "the script to be taken out");
+  });
+
+  test("reads through the functions of an iframe the page made for it, also one that is gone again, are the page's", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/borrow`);
+    await ctx.page.waitForFunction(() => window.done);
+    const [page] = (await log()).pages[0].scripts.filter((s) => s.script.includes("/borrow"));
+    assert.strictEqual(page.in, undefined);
+    assert.deepStrictEqual(page.checks, { "Navigator.platform": 1, "Navigator.vendor": 1, "Navigator.language": 1, "Function.toString()": 1 });
+  });
+
+  test("where a page keeps the recorder from seeing who calls, the calls are counted still, and its hook doesn't run", async () => {
+    await log("start");
+    for (const pathname of ["/locked", "/frozen"]) {
+      await ctx.page.goto(`${base}${pathname}`);
+      assert.deepStrictEqual((await log()).pages.at(-1).scripts.map((s) => [s.script.slice(0, 8), s.checks]), [["(unknown", { "Navigator.webdriver": 2 }]], pathname);
+      assert.deepStrictEqual(await ctx.page.evaluate(() => window.seen ?? []), []);
+    }
+  });
+
+  test("an iframe that started before it could be watched is counted", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/sandbox`);
+    const [page] = (await log()).pages;
+    assert.strictEqual(page.iframesNotWatched, 1);
+    assert.deepStrictEqual(page.scripts.map((s) => s.checks), [{ "Navigator.webdriver": 1 }]);
+  });
+
+  test("a script from another site, and the code it generates", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/foreign`);
+    const { scripts } = (await log()).pages[0];
+    assert.deepStrictEqual(scripts.map((s) => [s.script, Boolean(s.generated), s.checks]), [
+      [`${other}/foreign.js?a=(1)`, true, { "Navigator.maxTouchPoints": 2, "Navigator.deviceMemory": 1 }],
+      [`${other}/foreign.js?a=(1)`, false, { "Navigator.onLine": 1 }],
+    ]);
+  });
+
+  test("when an iframe that others were watched through is gone, they still are", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/crowd`);
+    await until(async () => (await sum("Navigator.platform")) === 20, "every iframe's read", 15_000);
+    await ctx.page.evaluate(() => { for (const f of [...document.querySelectorAll("iframe")].slice(0, 19)) f.remove(); });
+    const before = await sum("Navigator.vendor");
+    await until(async () => { await ctx.page.evaluate(() => frames[0].postMessage(1, "*")); return (await sum("Navigator.vendor")) > before; }, "a read by the last one", 15_000);
+  });
+
+  test("a page that generates thousands of scripts: its files stay known", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/thousands`);
+    assert.strictEqual(scriptOf(await log(), "/bot.js").checks["Navigator.maxTouchPoints"], 1);
+    assert.ok((await own(scriptSearch, { query: "readCanvas" })).total > 0);
   });
 
   test("stop returns what was recorded and leaves the page alone; a new start begins empty", async () => {
@@ -290,6 +450,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
 
   test("scripts_save: the same generated code many times is one file", async () => {
     await log("start");
+    await ctx.page.goto(`${base}/check`); // whose scripts are not to be among them
     await ctx.page.goto(`${base}/many`);
     const [page, ...made] = index(await own(scriptsSave, { outputDir: path.join(tmp, "same") }));
     assert.deepStrictEqual(made.map((e) => [e.kind, e.copies, e.madeBy]), [["generated", 30, page.file]]);
