@@ -69,6 +69,7 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
       const send = (type, body) => { res.writeHead(200, { "content-type": type }); res.end(body); };
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/frame") return send("text/html", "<script src='/probe.js'></script><button id=in onclick=\"this.textContent='pressed'\">inside</button>");
+      if (pathname === "/tall") return send("text/html", "<!doctype html><script src='/probe.js'></script><body style='height:6000px'>");
       if (pathname === "/worker.js") return send("text/javascript", "self.inWorker = 41;");
       if (pathname === "/sw.js") return send("text/javascript", "self.inServiceWorker = 43;");
       if (pathname === "/report") {
@@ -187,10 +188,6 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     await page.click("#buy");
     await page.fill("#name", "Ada L");
     await page.fill("#long", "z".repeat(200));
-    await page.mouse.move(600, 300); // clear of the frames, which would get the wheel once they scroll under it
-    await page.mouse.wheel(0, 500);
-    await page.waitForFunction(() => window.input.reduce((n, e) => n + (e.dy || 0), 0) >= 500); // they reach the page a frame late
-    assert.strictEqual(await page.evaluate(() => Math.round(window.scrollY)), 500);
     const seen = await page.evaluate(() => window.input);
     const of = (type) => seen.filter((e) => e.type === type);
     assert.ok(seen.every((e) => e.trusted));
@@ -206,7 +203,14 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     const typed = of("input").filter((e) => e.data && e.data.length === 1);
     assert.deepStrictEqual(typed.map((e) => [e.data, e.inputType]), [..."Ada L"].map((c) => [c, "insertText"]));
     assert.strictEqual(await page.inputValue("#long"), "z".repeat(200));
-    assert.deepStrictEqual(of("wheel").map((e) => e.dy), [100, 100, 100, 100, 100]);
+
+    await page.goto(`${base}/tall`); // no frames: one that scrolls under the pointer gets the wheel instead
+    await page.mouse.move(300, 300);
+    await page.mouse.wheel(0, 500);
+    await page.waitForFunction(() => window.input.reduce((n, e) => n + (e.dy || 0), 0) >= 500); // they reach the page a frame late
+    const notches = await page.evaluate(() => window.input.filter((e) => e.type === "wheel").map((e) => e.dy));
+    assert.ok(notches.length >= 3 && notches.every((dy) => dy % 100 === 0), String(notches)); // Brave may join two that arrive in one frame
+    assert.strictEqual(await page.evaluate(() => Math.round(window.scrollY)), 500);
     await page.close();
   });
 
