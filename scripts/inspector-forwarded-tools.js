@@ -17,7 +17,7 @@
 module.exports = {
   upstreamSource: "browser-devtools-mcp",
   // Update when bumping the upstream dep — purely informational on the UI.
-  upstreamRepoUrl: "https://github.com/serkan-ozal/browser-devtools-mcp",
+  upstreamRepoUrl: "https://www.npmjs.com/package/browser-devtools-mcp",
   tools: [
     // Accessibility (2)
     { name: "a11y_take-aria-snapshot", description: "ARIA tree snapshot with refs (e1, e2, ...) for downstream targeting", category: "accessibility" },

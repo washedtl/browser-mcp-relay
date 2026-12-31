@@ -895,7 +895,7 @@
         el("div", { class: "tool-detail-section" }, [
           el("span", { class: "section-key" }, "Upstream"),
           el("a", {
-            href: "https://github.com/serkan-ozal/browser-devtools-mcp",
+            href: "https://www.npmjs.com/package/browser-devtools-mcp",
             target: "_blank",
             rel: "noopener noreferrer",
           }, "From " + upstream),

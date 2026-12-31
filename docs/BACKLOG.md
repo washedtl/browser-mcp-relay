@@ -24,7 +24,7 @@ This file is the canonical source for "what's known but not yet shipped." Items 
 
 **Workaround in relay:** `scripts/patch-bdmcp-bundle.js` patches the upstream bundle on disk at relay startup (idempotent, runs at every spawn — re-applies after `npm install` overwrites the file). See `src/index.js:spawnUpstream` for the call site.
 
-**TODO:** file an upstream issue at https://github.com/serkan-ozal/browser-devtools-mcp/issues. The fix is one line: extend the `HttpResourceType` enum to include the 6 missing values. Once shipped + bumped in our `package.json` dep range, we can delete `scripts/patch-bdmcp-bundle.js` and its tests.
+**TODO:** file an upstream issue (its GitHub repository was no longer public on 2026-12-31, so there is no place for one now). The fix is one line: extend the `HttpResourceType` enum to include the 6 missing values. Once shipped + bumped in our `package.json` dep range, we can delete `scripts/patch-bdmcp-bundle.js` and its tests.
 
 ### Defects the relay works around (three found 2026-11-10, two 2026-12-30, none filed yet)
 
@@ -37,6 +37,13 @@ Each has a contract test (`test/upstream-contract.test.js`; the `ok` filter's is
 | `content_take-screenshot` and the navigation tools return `_artifacts` without declaring it in their output schema, so a nested call from `execute` fails its strict parse | Yes (still returned, still not declared, the parse still strict) | `nestedTool` |
 | A ref is looked up again by role, name and position when it is used (`getLocatorFromRef`), so it can act on another element: after the page changed, and also for refs from a section or `maxDepth` snapshot and to elements without a name. The fix upstream is to keep the elements of the snapshot (Playwright's `ariaSnapshot({ mode: "ai" })` and `aria-ref=` do, for elements that can be clicked) | Yes (same lookup) | `src/broker/snapshot-refs.js` (broker mode only) |
 | `o11y_get-http-requests` with `ok: false` returns the successful requests: the filter is `filter = req.ok`, whatever `ok` was asked for | Yes | `scripts/patch-bdmcp-bundle.js` (both modes) |
+
+### Legacy mode: two of the relay's own tools fail next to the upstream child (found 2026-12-31)
+
+- `download_capture`: `saveAs failed: ENOENT` once a forwarded tool has run on the session (3 of 3 tries; 2 of 2 worked before one had). Both processes are attached to the same Brave.
+- `dialog_handle`: a `confirm()` is answered "no" whatever `action` says (2 of 2 tries).
+
+Broker mode is not affected. The README names both under Features.
 
 ## Stealth — Tier 2 (SHIPPED in v0.3.5 — 2026-05-10)
 

@@ -35,7 +35,7 @@ The slim README at the root of the repo is for getting up and running. This file
 
 ## Tool catalog
 
-**75 tools total = 24 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
+**75 tools total = 24 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
 
 Both layers are merged into a single `tools/list` response, so to your MCP client they all just look like "tools the relay provides."
 
@@ -143,7 +143,7 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 
 ### Forwarded upstream tools (51)
 
-Provided by [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp) — the relay forwards `tools/call` requests for these to upstream. Broker mode changes a few arguments and results on the way: see the notes in the tables and [Results in broker mode](#results-in-broker-mode). Brief summaries below; full schemas come straight from upstream and are visible to your MCP client via `tools/list`.
+Provided by [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) — the relay forwards `tools/call` requests for these to upstream. Broker mode changes a few arguments and results on the way: see the notes in the tables and [Results in broker mode](#results-in-broker-mode). Brief summaries below; full schemas come straight from upstream and are visible to your MCP client via `tools/list`.
 
 #### ♿ Accessibility (2)
 

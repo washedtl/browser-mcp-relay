@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 — what a site runs on, what a click sent, and clicks that land
+
+Upgrading from v0.5.0: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. Restart your MCP client to see the three new tools (in legacy mode, the macOS and Linux default, restart it for the update as a whole). No dependency changes, and nothing to change in your MCP config.
 
 ### What a site runs on
 
@@ -17,6 +19,11 @@
 - **A snapshot ref no longer acts on another element.** With rows A, B and C that each have a "Delete" button, B's ref clicked C once row A was gone, and reported success. It was wrong on unchanged pages too: a ref from a snapshot of one section (`selector`) was counted from the top of the page, one to a field without a name was the first field on the page, and one from a `maxDepth` snapshot ignored the look-alikes that were cut off. A ref now holds the element the snapshot showed. When that element is gone or was renamed, or the page has navigated, the call is refused at once with a message that says to take a new snapshot; one that is only hidden for a moment, or shows a spinner in place of its name, is waited for. Annotated screenshots put each label on the element its ref acts on; when none of the latest snapshot's elements are left on the page, one is refused in the same way (it used to draw the old refs on look-alikes). Broker mode.
 - **A ref works with every tool that takes one.** Upstream refused some by role, such as a click on a heading. Now the tool is run on the element, and one that can't be used that way gives Playwright's own error ("Element is not an <input>"), as with a CSS selector. Broker mode.
 - **`o11y_get-http-requests` with `ok: false` returns the failed requests.** It returned the successful ones and left the failures out. Both modes.
+
+### Docs
+
+- The README says what the relay does, with its features, the tools for each kind of job, example use cases and what to know before you give it your logins. The pictures of the Inspector's tool list, activity and settings are new, and the Inspector's menu no longer shows an old tool count.
+- Links to `browser-devtools-mcp`, the package the relay builds on, go to npm: its GitHub repository is no longer public. The relay pins version 0.6.12, which npm still has.
 
 ## v0.5.0 — faster navigation, results that fit, windows that close
 

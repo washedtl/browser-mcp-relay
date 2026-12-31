@@ -76,6 +76,8 @@ test("F1-19: README total-tool count matches live ownTools.length + forwarded.le
     assert.strictEqual(own, liveOwn,
       `README badge claims ${own} own; live = ${liveOwn}`);
   }
+  const inspectorPage = fs.readFileSync(path.join(REPO, "scripts", "inspector-ui", "index.html"), "utf8");
+  assert.doesNotMatch(inspectorPage, /class="nav-meta"[^>]*>\d/, "a count typed into the Inspector's menu goes stale (it said 67 for months)");
   assert.ok(numbers.has(liveTotal),
     `README must mention live total tool count (${liveTotal}); found ${[...numbers].join(", ")} instead`);
 });

@@ -18,26 +18,89 @@
 
 ## What this is
 
-When you ask Claude or Cursor to *"check what's on this page"*, *"fill out this form"*, or *"run Lighthouse on production"* — your AI doesn't actually have a browser. It needs a tool that drives one.
+`browser-mcp-relay` is an [MCP](https://modelcontextprotocol.io/) server that gives your AI agent (Claude Code, Cursor or any other MCP client) a real Brave browser on your own computer. The agent opens pages, clicks, types, reads what is there, watches the network traffic and measures performance. It works on pages a plain web fetch can't reach: the ones that need JavaScript, a login or a few clicks first.
 
-`browser-mcp-relay` is that tool. It launches a real Brave browser on your computer, listens for instructions from your AI via the [Model Context Protocol](https://modelcontextprotocol.io/), and turns them into actual browser actions. Your AI gets **75 commands** ("tools") it can call; the relay does the work behind the scenes.
+Your AI gets **75 commands** ("tools") for this. The relay runs on your machine: there is no account and no cloud browser, and the telemetry of the package it builds on is switched off.
 
-## What you can ask your AI to do
+**Contents:** [Features](#features) · [What your AI can do with it](#what-your-ai-can-do-with-it) · [Example use cases](#example-use-cases) · [Quick start](#quick-start) · [Before you hand it your logins](#before-you-hand-it-your-logins) · [Inspector](#the-inspector) · [How it works](#how-it-works-in-30-seconds) · [Cookie bridge](#cookie-bridge-optional) · [Limitations](#limitations)
 
-| | |
-|---|---|
-| 📸 **See pages** | Screenshots, full HTML, visible text, PDF export, ARIA tree |
-| 🖱️ **Click around** | Buttons, links, dropdowns, drag-and-drop, hover, scroll, type |
-| 📝 **Fill forms** | Single fields or 20 at once. File uploads with no OS picker. |
-| 🔬 **Measure performance** | Lighthouse audits, Web Vitals, V8 heap snapshots |
-| 📊 **Capture traffic** | Console logs, HTTP requests, XHR/fetch responses |
-| 🍪 **Reuse your sessions** | Saved cookies + optional autofill, so logged-in pages just work |
-| 💾 **Save outputs** | Capture downloads, record video, save heap snapshots |
-| 🔍 **Extract data** | CSS-selector schema → JSON, even from authed pages |
+## Features
 
-For the full 75-tool catalog, see [`docs/REFERENCE.md`](docs/REFERENCE.md).
+- **One browser for all your agents.** Every session shares one Brave, each in its own window, and parallel subagents get a tab each. A session costs about 23 MB plus its tabs, instead of a browser of its own. *(broker mode)*
+- **Logins stay.** The relay's Brave has a profile of its own, apart from the Brave you use every day, and keeps it, so you sign in once. For a login or a 2FA code your AI can bring the window to the front and let you do it, and the optional [cookie bridge](#cookie-bridge-optional) copies the logins of your everyday Chrome (Windows).
+- **It clicks what it saw.** The agent works from a snapshot of the page in which each element has a reference (`e12`). When that element is gone, the click is refused instead of landing on its neighbour. *(broker mode)*
+- **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, and `site_report` tells what the site runs on.
+- **Results that fit your AI's context.** A result over 30,000 characters is cut and the full text saved to a file *(broker mode)*, and 22 specialist tools stay hidden until they are needed.
+- **It looks after itself.** A crashed Brave is started again by the next call. In broker mode idle tabs and windows close on their own.
+- **You can watch.** The [Inspector](#the-inspector) is a local web page that shows your AI's calls as they happen. You turn it on with one setting.
+
+Broker mode is the default on Windows. On macOS and Linux each session gets a browser of its own (legacy mode), and four things don't work there yet: saving a download, answering a `confirm()`, a screenshot of one element, and a tab for each subagent. See [Platform support](#platform-support).
+
+## What your AI can do with it
+
+| | Examples | Tools |
+|---|---|---|
+| 📸 **See a page** | Accessibility tree, text, HTML, screenshots of a page or one element, PDF, video | `a11y_*`, `content_*` |
+| 🖱️ **Use a page** | Click, type, select, hover, drag, scroll, press keys, go back | `interaction_*`, `navigation_*` |
+| 📝 **Forms, dialogs, files** | Fill 20 fields in one call, answer a `confirm()`, upload and download files | `form_fill`, `dialog_handle`, `file_upload`, `download_capture` |
+| 📑 **Work in several tabs** | One tab for each parallel subagent; show you the window for a manual login | `tabs_*`, `browser_show` |
+| 🌐 **Follow the traffic** | Requests, response bodies, WebSocket and EventSource messages, the code that sent a request | `network_log`, `capture_xhr`, `o11y_get-http-requests` |
+| 🧭 **Find out how a site works** | Bot protection, hosting, framework, services, API routes; any string in the loaded JavaScript | `site_report`, `script_search` |
+| 🔬 **Measure and debug** | Lighthouse scores, Web Vitals, console errors, heap snapshots | `lighthouse_audit`, `o11y_*`, `memory_take-heap-snapshot` |
+| 📱 **Test other conditions** | Phone viewport and user agent, slow network, blocked or mocked API answers | `emulate_device`, `interaction_resize-viewport`, `stub_*` |
+| 🔍 **Extract data** | CSS selectors in, JSON out, also from pages behind your login | `extract_structured` |
+| 🍪 **Manage sessions** | Export and import cookies, read and write `localStorage` | `cookies_*`, `storage_*` |
+| ⚡ **Do many steps at once** | One script that calls other tools and returns only what matters | `execute` |
+
+The full 75-tool catalog, with arguments and limits, is in [`docs/REFERENCE.md`](docs/REFERENCE.md#tool-catalog).
 
 **22 specialist tools are hidden by default** to keep your AI's context lean: `debug` (JS debugger probes), `react` (component ↔ DOM lookup), `scenario` (saved multi-step scripts) and `trace` (OpenTelemetry trace ids). When a task would clearly benefit from one, your AI asks you first (clients with MCP elicitation also show you an approve/decline prompt), then turns it on with the `toolsets` tool. To keep a group on, set `BROWSER_RELAY_TOOLSETS=debug,react` (or `all`) in the relay's env or `local-config.json`. Details: [`docs/REFERENCE.md#toolsets`](docs/REFERENCE.md#toolsets).
+
+## Example use cases
+
+You don't call the tools yourself. Ask in plain words, and your AI picks them.
+
+**Build and test your own site**
+
+- *"Open localhost:3000, sign up with a test account and tell me what breaks."* It fills in the form, clicks through, and reads the console and the failed requests.
+- *"Check the pricing page at 1920, 1440, 1024 and 390 pixels."* One screenshot for each width, and it looks at them.
+- *"I just deployed. Run Lighthouse on the home page and tell me which scores are low."* It gets a score from 0 to 100 for performance, accessibility, best practices and SEO.
+- *"What does the checkout show when the payment API answers 500?"* It mocks that answer in the browser; your server is not touched.
+- *"This page gets slower the longer it is open. Is something leaking?"* It takes heap snapshots before and after.
+
+**Find out how a site works**
+
+- *"Which request does this button send, and where in the code is it built?"*
+- *"What is this site built with, and which API gives it the search results?"*
+- *"The export only has 50 rows. Is there an API behind this table that I can use instead?"*
+
+**Do a job that lives in a browser**
+
+- *"Go through my open orders in the supplier's portal and make me a table with the tracking numbers."* You log in once, in the window it shows you.
+- *"Download this month's invoices from these three suppliers' sites."*
+- *"Compare the specs of these five products and tell me where they differ."* Parallel subagents take a tab each.
+
+**What it looks like:** *"What is nextjs.org built with?"* Your AI opens the page and calls `site_report`, which answers (shortened):
+
+```jsonc
+{
+  "page": "https://nextjs.org/",
+  "botProtection": [],
+  "hosting": [
+    { "name": "Vercel", "certainty": "sure",
+      "evidence": ["response header of nextjs.org: x-vercel-id"] }
+  ],
+  "builtWith": [
+    { "name": "Next.js", "certainty": "sure",
+      "evidence": ["…", "in the page: window.__next_f"] }, …
+  ],
+  "apis": [
+    { "route": "GET nextjs.org/api/get-session", "calls": 1, "status": [200] }, …
+  ]
+}
+```
+
+More, with the raw requests and answers: [worked examples](docs/REFERENCE.md#worked-examples).
 
 ## Quick start
 
@@ -50,7 +113,7 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install   # PowerShell: $env:PLAYWRIGHT_S
 npm run setup
 ```
 
-`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` stops a dependency from downloading ~1.2 GB of Playwright browsers (Chromium, Firefox, WebKit) that the relay never uses. Without it, `npm install` takes much longer, and fails where that download is blocked.
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` stops a dependency from downloading ~1.2 GB of Playwright browsers (Chromium, Firefox, WebKit) that the relay never uses. Without it, `npm install` takes much longer, and fails where that download is blocked. Recording video needs one small part of it: `npx playwright install ffmpeg`. Everything else works without.
 
 `npm install` ends with a count of known advisories in dependencies (none critical). Most come from the versions the relay pins (Lighthouse 11, `browser-devtools-mcp` 0.6.12), which have no compatible fix yet; [Limitations](docs/REFERENCE.md#limitations) says why those aren't reached here. Don't run `npm audit fix --force`: it downgrades `browser-devtools-mcp` to 0.1.1 and breaks the relay.
 
@@ -77,15 +140,21 @@ npm run smoke
 
 The first run after `npm install` is slower (about 30-40 s per mode on a fresh clone), and so is the first connection from your client.
 
+## Before you hand it your logins
+
+- **Your AI acts as you.** On a site where you are signed in it can do what you can: buy, post, delete. Keep your client's approval prompts on for work on accounts that matter.
+- **A web page can try to give your AI orders.** Text on a page reaches your AI. Be careful with unknown sites in a browser that is signed in to important ones.
+- **Follow the rules of the sites you use it on.** Many have terms about automated access.
+
 ## The Inspector
 
-Optional read-only web UI at `localhost:9090` showing the relay's live state (legacy pool slots, or the broker's sessions and tabs), the tool catalog, and a real-time feed of every `tools/call` your AI makes.
+Optional read-only web page with the relay's live state, the tool catalog and a real-time feed of your AI's calls. To turn it on, add this to the relay's `env` in your MCP client config, run `npm run broker:stop` (broker mode), restart the client and open `http://localhost:9091`:
 
-```bash
-npm run inspector
+```json
+"BROWSER_RELAY_INSPECTOR_PORT": "9091"
 ```
 
-In broker mode, set `BROWSER_RELAY_INSPECTOR_PORT` and the broker hosts the one Inspector for every session: live traffic from all of them, plus a **Broker** section with sessions, tabs and Brave.
+In broker mode, one Inspector shows every session, plus a **Broker** section with sessions, tabs and Brave. `npm run inspector` opens the same pages on port 9090 without the feed.
 
 | Page | What you see |
 |---|---|
@@ -123,7 +192,7 @@ For inspector details (in-process vs standalone modes, security defenses, screen
 - The log is `%LOCALAPPDATA%\browser-mcp-relay\broker\broker.log`.
 - **Fallback:** set `BROWSER_RELAY_MODE=legacy` (in the MCP server's `env`, or in `local-config.json`) to get the old one-relay-and-one-Brave-per-session model back. On macOS and Linux, legacy stays the default: the broker's unix-socket code ships but is untested.
 
-The relay merges **51 upstream tools** from [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp) with **24 of its own** into a single 75-tool MCP. Your AI doesn't know or care where each tool comes from — to it, it's just one MCP server.
+The relay merges **51 upstream tools** from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) with **24 of its own** into a single 75-tool MCP. Your AI doesn't know or care where each tool comes from — to it, it's just one MCP server.
 
 For the full architecture deep-dive, configuration env vars, modes, optional features (proxy whitelist, credential vault, autofill, cookie bridge), troubleshooting, and worked examples, see [`docs/REFERENCE.md`](docs/REFERENCE.md).
 
@@ -198,7 +267,7 @@ MIT — see [`LICENSE`](./LICENSE). Direct-dependency licenses (including the El
 
 ## Credits
 
-Built on top of [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp) by **Serkan Ozal** — the upstream that provides the 51 forwarded tools.
+Built on top of [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) by **Serkan Ozal** — the upstream that provides the 51 forwarded tools.
 
 MCP itself is defined by Anthropic — see [modelcontextprotocol.io](https://modelcontextprotocol.io/).
 
