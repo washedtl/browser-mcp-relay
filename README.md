@@ -86,9 +86,17 @@ You don't call the tools yourself. Ask in plain words, and your AI picks them.
 {
   "page": "https://nextjs.org/",
   "botProtection": [],
-  "hosting":   [{ "name": "Vercel",  "certainty": "sure", "evidence": ["response header of nextjs.org: x-vercel-id"] }],
-  "builtWith": [{ "name": "Next.js", "certainty": "sure", "evidence": ["…", "in the page: window.__next_f"] }, …],
-  "apis":      [{ "route": "GET nextjs.org/api/get-session", "calls": 1, "status": [200], "id": 1798704040813 }, …]
+  "hosting": [
+    { "name": "Vercel", "certainty": "sure",
+      "evidence": ["response header of nextjs.org: x-vercel-id"] }
+  ],
+  "builtWith": [
+    { "name": "Next.js", "certainty": "sure",
+      "evidence": ["…", "in the page: window.__next_f"] }, …
+  ],
+  "apis": [
+    { "route": "GET nextjs.org/api/get-session", "calls": 1, "status": [200] }, …
+  ]
 }
 ```
 
