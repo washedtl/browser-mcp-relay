@@ -2,7 +2,8 @@
 //
 // Unit tests for the upstream BDMCP enum patcher. Tests pure helpers
 // (shouldPatch / patchSource / buildAdditions / findBundledCoreFile)
-// + the applyPatch action via a tmpdir-backed seam.
+// + the applyPatch action via a tmpdir-backed seam. And of the `ok` filter
+// fix the same script makes.
 
 const test = require("node:test");
 const assert = require("node:assert");
@@ -105,7 +106,8 @@ test("F1-20: applyPatch on a fixture distDir applies + becomes idempotent", () =
       `var HttpResourceType=(function(HttpResourceType2){` +
       `HttpResourceType2.DOCUMENT="document",` +
       `HttpResourceType2.OTHER="other"` +
-      `})(HttpResourceType||{});`;
+      `})(HttpResourceType||{});` +
+      `filter&&args.ok!==void 0&&(filter=req.ok===args.ok)`; // its ok filter already fixed
     fs.writeFileSync(coreFile, fixture);
 
     const logs = [];
@@ -168,6 +170,68 @@ test("F1-20: applyPatch on a fixture with mutated bundler shape no-ops safely", 
   }
 });
 
+const OK_AS_SHIPPED = "filter&&args.ok!==void 0&&(filter=req.ok),filter&&args.timestamp&&(filter=req.timestamp>=args.timestamp)";
+const ENUM_AS_SHIPPED = `(function(HttpResourceType2){HttpResourceType2.OTHER="other"})(HttpResourceType||{});`;
+/** What a bundle's request filter keeps for {ok}, run as code. */
+const keeps = (source, ok) => {
+  const filter = /filter&&args\.ok!==void 0&&\([^)]*\)/.exec(source)[0];
+  return [{ ok: true }, { ok: false }].filter((req) => new Function("req", "args", `let filter = true; ${filter}; return filter;`)(req, { ok })).map((req) => req.ok);
+};
+function withBundle(source, fn) {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), "ok-filter-"));
+  const file = path.join(distDir, "core-FAKEBUNDLE.js");
+  try {
+    fs.writeFileSync(file, source);
+    fn({ distDir, read: () => fs.readFileSync(file, "utf8") });
+  } finally {
+    fs.rmSync(distDir, { recursive: true, force: true });
+  }
+}
+
+test("ok filter: as upstream ships it, ok:false keeps the successful requests", () => {
+  assert.deepStrictEqual(keeps(OK_AS_SHIPPED, false), [true]);
+});
+
+test("ok filter: applyPatch makes ok:false keep the failed requests, ok:true the successful ones", () => {
+  withBundle(ENUM_AS_SHIPPED + OK_AS_SHIPPED, ({ distDir, read }) => {
+    assert.strictEqual(patcher.applyPatch({ distDir, log: () => {} }).action, "applied");
+    assert.deepStrictEqual(keeps(read(), false), [false]);
+    assert.deepStrictEqual(keeps(read(), true), [true]);
+    assert.ok(read().includes('HttpResourceType2.PING="ping"'), "the enum fix is made in the same pass");
+    const once = read();
+    assert.strictEqual(patcher.applyPatch({ distDir, log: () => {} }).action, "already");
+    assert.strictEqual(read(), once);
+  });
+});
+
+test("ok filter: a bundle an earlier version of the relay patched (enum only) still gets this fix", () => {
+  withBundle(patcher.patchSource(ENUM_AS_SHIPPED) + OK_AS_SHIPPED, ({ distDir, read }) => {
+    const logs = [];
+    assert.strictEqual(patcher.applyPatch({ distDir, log: (m) => logs.push(m) }).action, "applied");
+    assert.deepStrictEqual(keeps(read(), false), [false]);
+    assert.strictEqual(read().split('HttpResourceType2.PING="ping"').length, 2, "the enum is not extended twice");
+    assert.strictEqual(logs.length, 1);
+    assert.doesNotMatch(logs[0], /enum/, "logs only what it changed");
+  });
+});
+
+test("ok filter: still fixed when the enum's shape is not recognised", () => {
+  withBundle(`HttpResourceType9999.OTHER="other";${OK_AS_SHIPPED}`, ({ distDir, read }) => {
+    const r = patcher.applyPatch({ distDir, log: () => {} });
+    assert.strictEqual(r.patched, false);
+    assert.match(r.reason, /regex match failed/);
+    assert.deepStrictEqual(keeps(read(), false), [false]);
+  });
+});
+
+test("ok filter: a bundle in which it is not found is reported", () => {
+  withBundle(`${ENUM_AS_SHIPPED}args.ok!==void 0&&(keep=req.ok)`, ({ distDir }) => {
+    const logs = [];
+    patcher.applyPatch({ distDir, log: (m) => logs.push(m) });
+    assert.match(logs.join(""), /ok filter not found/);
+  });
+});
+
 test("F1-20: applyPatch on real upstream bundle produces a working patched file", () => {
   // Live integration: find the real bundle, apply, verify the file now
   // contains all 6 entries. Idempotent — re-running this test harmlessly
@@ -182,4 +246,5 @@ test("F1-20: applyPatch on real upstream bundle produces a working patched file"
     assert.ok(content.includes(`"${t}"`),
       `live bundle must contain "${t}" after applyPatch`);
   }
+  assert.deepStrictEqual(keeps(content, false), [false], "and its ok filter fixed");
 });

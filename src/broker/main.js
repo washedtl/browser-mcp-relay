@@ -135,7 +135,7 @@ const TAB_ID_SCHEMA = Object.freeze({
 const SERVER_INSTRUCTIONS = [
   "Start with navigation_go-to: it returns the page as an accessibility tree in `output`, where each element carries [ref=eN]. " +
     "Pass a ref as the `selector` of interaction_* tools and content_take-screenshot (\"e12\" or \"@e12\"); any other tool's `selector` is CSS. " +
-    "Refs last until the next snapshot or navigation, so take a new snapshot (a11y_take-aria-snapshot) after the page changes. " +
+    "A ref acts on the element it was shown for, until the next snapshot (which numbers from e1 again) or navigation. When a call says a ref is gone, take a new snapshot (a11y_take-aria-snapshot). " +
     "The separate `refs` map is left out of results: every ref is in the tree.",
   "Big pages: pass includeSnapshot:false or snapshotOptions:{interactiveOnly:true} to navigation tools, then a11y_take-aria-snapshot " +
     "with a `selector` for the part you need. A result over about 30,000 characters is cut and the full text is saved to a file " +

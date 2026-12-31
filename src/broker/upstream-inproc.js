@@ -6,9 +6,9 @@
 // No new bundle patch. Upstream ships hashed ESM chunks (core-XXXX.js); we
 // find the ones we need by the names in their trailing `export{...}`
 // statement, which survives hash renames, and import() them on the first
-// loadUpstream(). The one existing on-disk fix, F1-20
-// (scripts/patch-bdmcp-bundle.js, idempotent), is applied first, exactly as
-// legacy mode does before spawning upstream.
+// loadUpstream(). The existing on-disk fixes (scripts/patch-bdmcp-bundle.js,
+// idempotent) are applied first, exactly as legacy mode does before spawning
+// upstream.
 // Requiring this module is cheap: no fs work, no upstream import, env untouched.
 //
 // Env: FORCED_UPSTREAM_ENV + BROWSER_CDP_ENDPOINT_URL are forced and
@@ -32,13 +32,16 @@
 //   session ctx   writable `browserContext` field, `page` getter, close()
 //                 (CDP attach: closes only the page), ensureSessionPageOpen(),
 //                 _safeReadResponseBody(res), _attachPageListeners(page),
-//                 numOfInFlightRequests()
+//                 numOfInFlightRequests(), setRefMap(refs) at every snapshot
+//                 with ref → {role, name, selector, nth}, getRefMap()
+//                 (snapshot-refs.js)
 //   tool registry addTool(tool) reads tool.outputSchema() once and parses a
 //                 nested call's result strictly against it
 //   zod v3        nested at browser-devtools-mcp/node_modules/zod
 //   playwright    its client emits "navigated" on frame._eventEmitter with
 //                 {newDocument: {request: channel}, error}; channel._object
-//                 is the Request (trackInFlightRequests); page.screenshot()
+//                 is the Request (trackInFlightRequests; snapshot-refs.js
+//                 listens to it too); page.screenshot()
 //                 drops an `element` option, elementHandle.screenshot() is
 //                 the element's image (screenshotTheElement)
 //
@@ -58,6 +61,7 @@ const { createRequire } = require("node:module");
 const { pathToFileURL } = require("node:url");
 const { applyLocalConfigToEnv } = require("../local-config.js");
 const { redactCdpUrl } = require("./cdp-proxy.js");
+const { bindSnapshotRefs, withSnapshotRefs } = require("./snapshot-refs.js");
 
 // Forced in code so a user's env can't turn telemetry, the
 // "open chrome://inspect in your real Chrome" fallback, or output schemas on.
@@ -381,7 +385,8 @@ function loadUpstream({ cdpUrl, env = applyLocalConfigToEnv(process.env), nested
 
 function applyBundleFixes(distDir) {
   // F1-20: upstream's HttpResourceType enum lacks ping/prefetch/... so
-  // o11y_get-http-requests rejects them. Must run before the first import():
+  // o11y_get-http-requests rejects them; and its ok:false returned the
+  // successful requests. Must run before the first import():
   // ESM caches the module as first read. Idempotent; a no-op when patched.
   try {
     const { applyPatch } = require("../../scripts/patch-bdmcp-bundle.js");
@@ -434,8 +439,9 @@ async function doLoad(cdpUrl, env, nestedArgs) {
     if (!isToolEnabled(t)) continue;
     const domain = t.name().split("_")[0]?.toLowerCase() ?? "";
     if (allowedDomains && !allowedDomains.has(domain)) continue;
-    registry.addTool(nestedTool(t, cfg.normalizeToolName(t.name()), nestedArgs)); // what callTool runs
-    upstreamTools.push(t); // what a tools/call runs
+    const tool = SESSIONLESS_TOOLS.includes(t.name()) ? t : withSnapshotRefs(t);
+    registry.addTool(nestedTool(tool, cfg.normalizeToolName(t.name()), nestedArgs)); // what callTool runs
+    upstreamTools.push(tool); // what a tools/call runs
   }
   const executeTool = new Execute(registry, mcpText(toolsInfo.executeImportantDescription), mcpText(toolsInfo.executeDescription));
   registry.addTool(executeTool);
@@ -466,6 +472,7 @@ async function doLoad(cdpUrl, env, nestedArgs) {
     capResponseBodies(ctx);
     trackInFlightRequests(ctx);
     screenshotTheElement(ctx);
+    bindSnapshotRefs(ctx);
     const b = ctx.browserContext.browser();
     if (b) knownBrowser = b;
     return ctx;

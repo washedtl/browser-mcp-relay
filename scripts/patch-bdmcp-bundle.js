@@ -3,6 +3,11 @@
 // Patches upstream browser-devtools-mcp's HttpResourceType enum on disk
 // to add Playwright-returned values that upstream's bundle is missing.
 //
+// And its `ok` filter (o11y_get-http-requests): upstream keeps a request when
+// `req.ok`, whatever `ok` was asked for, so ok:false returned the successful
+// requests and left out the failed ones. Each fix is made on its own: a
+// bundle patched by an earlier version of the relay has the first one only.
+//
 // Why on-disk patching, not Module._compile / --require / loader hooks:
 //   Upstream's dist/ is ESM (`import { ... } from "./core-*.js"`). The
 //   classic require-hook approach (Module.prototype._compile) only fires
@@ -43,6 +48,9 @@ const MISSING_RESOURCE_TYPES = [
 ];
 
 const MATCH_OTHER_ENTRY = /(HttpResourceType\d?\.OTHER\s*=\s*"other")/;
+
+const OK_FILTER = "args.ok!==void 0&&(filter=req.ok)";
+const OK_FILTER_FIXED = "args.ok!==void 0&&(filter=req.ok===args.ok)";
 
 function buildAdditions(prefixToken) {
   return MISSING_RESOURCE_TYPES
@@ -119,24 +127,31 @@ function applyPatch(opts = {}) {
   let content;
   try { content = fs.readFileSync(file, "utf8"); }
   catch (e) { return { patched: false, reason: `read failed: ${e.message}` }; }
-  if (content.includes('HttpResourceType2.PING="ping"')) {
-    return { patched: true, file, action: "already" };
+  const withEnum = patchSource(content);
+  const out = (withEnum || content).replace(OK_FILTER, OK_FILTER_FIXED);
+  if (out !== content) {
+    try {
+      fs.writeFileSync(file, out, "utf8");
+    } catch (e) {
+      return { patched: false, reason: `write failed: ${e.message}` };
+    }
   }
-  const out = patchSource(content);
-  if (!out) {
+  if (withEnum) {
+    log(
+      `[mcp-relay] patched browser-devtools-mcp HttpResourceType enum at ` +
+      `${path.basename(file)}: added ${MISSING_RESOURCE_TYPES.join(", ")} ` +
+      `(o11y_get-http-requests now accepts these from Playwright)\n`,
+    );
+  }
+  if (content.includes(OK_FILTER)) {
+    log(`[mcp-relay] patched browser-devtools-mcp ok filter at ${path.basename(file)} (o11y_get-http-requests ok:false now returns the failed requests)\n`);
+  } else if (!content.includes(OK_FILTER_FIXED)) {
+    log(`[mcp-relay] browser-devtools-mcp ok filter not found in ${path.basename(file)} (o11y_get-http-requests ok:false may return the successful requests)\n`);
+  }
+  if (!withEnum && !content.includes('HttpResourceType2.PING="ping"')) {
     return { patched: false, reason: "regex match failed (upstream bundler shape changed?)" };
   }
-  try {
-    fs.writeFileSync(file, out, "utf8");
-  } catch (e) {
-    return { patched: false, reason: `write failed: ${e.message}` };
-  }
-  log(
-    `[mcp-relay] patched browser-devtools-mcp HttpResourceType enum at ` +
-    `${path.basename(file)}: added ${MISSING_RESOURCE_TYPES.join(", ")} ` +
-    `(o11y_get-http-requests now accepts these from Playwright)\n`,
-  );
-  return { patched: true, file, action: "applied" };
+  return { patched: true, file, action: out === content ? "already" : "applied" };
 }
 
 module.exports = {

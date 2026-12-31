@@ -410,6 +410,30 @@ test("contract: upstream still passes the element to page.screenshot(), which ha
   assert.match(handle, /\n {2}async waitForElementState\(state, options = \{\}\) \{/); // the shim's own wait for a visible element
 });
 
+test("contract: upstream still looks a ref up by role, name and number; Playwright still keeps a snapshot's elements", () => {
+  // snapshot-refs.js puts the element itself in place of the lookup. When upstream ties refs to elements, it can go.
+  const core = fs.readFileSync(up.locateUpstreamChunks(UPSTREAM_DIST).core, "utf8");
+  assert.match(core, /page\.getByRole\(data\.role,\{name:data\.name,exact:!0\}\):locator=page\.getByRole\(data\.role\),data\.nth!==void 0\?locator\.nth\(data\.nth\):locator\.first\(\)/);
+  assert.match(core, /if\(data\.role==="clickable"\|\|data\.role==="focusable"\)\{let \w+=page\.locator\(data\.selector\)/); // how an annotated screenshot is given the elements
+  assert.match(core, /context\.page\.locator\(options\.selector\|\|"body"\)\.first\(\)\.ariaSnapshot\(\)/); // no options, which printAndKeep would not pass on
+  assert.match(core, /context\.page\.locator\("body"\)\.ariaSnapshot\(\)/);
+  assert.ok(core.includes(String.raw`line.match(/^(\s*-\s*)(\w+)(?:\s+"([^"]*)")?(.*)$/)`), "how upstream reads a printed line, which `hold` follows");
+  assert.ok(core.includes('(el.getAttribute("aria-label")||el.getAttribute("title")||el.textContent||"").trim().slice(0,80)'), "the name of a cursorInteractive entry");
+  // the scan that scanAndKeep changes
+  assert.ok(core.includes('root=args.rootSel!=null?document.querySelector(args.rootSel):document.body'));
+  assert.ok(core.includes('let all=root.querySelectorAll("*");for(let i=0;i<all.length;i++){let el=all[i];'));
+  for (const once of ["candidates.push({", "out.push({"]) assert.strictEqual(core.slice(core.indexOf("async function findCursorInteractiveElements"), core.indexOf("async function takeAriaSnapshotWithRefs")).split(once).length, 2, once);
+  assert.ok(core.includes("return candidates.forEach(c=>{let arr=bySelector[c.selector]"), "the c that an entry's place is read from, where `all` is still known");
+  const lib = path.join(path.dirname(createRequire(path.join(UPSTREAM_PKG_DIR, "package.json")).resolve("playwright-core/package.json")), "lib");
+  const injected = fs.readFileSync(path.join(lib, "generated", "injectedScriptSource.js"), "utf8");
+  for (const used of ["this._lastAriaSnapshotForQuery = ariaSnapshot", 'this._engines.set("aria-ref"', "ariaNode[elementSymbol] = element", 'lines.push(indent(depth) + "- text: " + escaped)', '+ "- /" + name + ": "']) {
+    assert.ok(injected.includes(used), used);
+  }
+  assert.match(injected, /this\.utils = \{[^}]*getAriaRole,[^}]*getElementAccessibleName,[^}]*normalizeWhiteSpace,/);
+  assert.match(fs.readFileSync(path.join(lib, "server", "frames.js"), "utf8"), /handle\.evaluateInUtility\(\(\[injected, element, opts\]\) => injected\.ariaSnapshot\(element, opts\), \{ mode: "default", depth: options\.depth \}/); // `print` does the same
+  assert.match(fs.readFileSync(path.join(lib, "server", "dom.js"), "utf8"), /return "error:notconnected";/);
+});
+
 test("nestedTool: the result keeps only the keys the tool declares, and the broker's arguments are applied", async () => {
   const seen = [];
   const tool = {
@@ -960,7 +984,8 @@ test.describe("loadUpstream (installed dist)", () => {
     const scoped = upstream.tools.filter((e) => /^(stub|debug)_/.test(e.name));
     assert.strictEqual(scoped.length, 15, "4 stub_* + 11 debug_* tools in 0.6.12");
     for (const e of scoped) {
-      assert.match(e.tool.handle.toString(), /context\.browserContext\b/, `${e.name} no longer keys its store by context.browserContext`);
+      const { handle } = Object.getPrototypeOf(e.tool); // upstream's own, under withSnapshotRefs
+      assert.match(handle.toString(), /context\.browserContext\b/, `${e.name} no longer keys its store by context.browserContext`);
     }
   });
 
@@ -987,6 +1012,11 @@ test.describe("loadUpstream (installed dist)", () => {
         if (u.pathname === "/api/ping") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ real: "pong" }));
+          return;
+        }
+        if (u.pathname === "/500") {
+          res.writeHead(500);
+          res.end();
           return;
         }
         if (u.pathname === "/slow") return; // never answered
@@ -1039,7 +1069,7 @@ test.describe("loadUpstream (installed dist)", () => {
         assert.strictEqual(ctx.sessionId(), "fields:1");
         const pageDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), "page");
         assert.ok(pageDesc && typeof pageDesc.get === "function", "page must be a prototype getter");
-        for (const m of ["close", "ensureSessionPageOpen", "scenarioDepth", "executionContext"]) {
+        for (const m of ["close", "ensureSessionPageOpen", "scenarioDepth", "executionContext", "setRefMap", "getRefMap"]) {
           assert.strictEqual(typeof ctx[m], "function", `ctx.${m}()`);
         }
         assert.strictEqual(ctx.executionContext().page, ctx.page);
@@ -1331,6 +1361,16 @@ test.describe("loadUpstream (installed dist)", () => {
         const took = Date.now() - started;
         assert.ok(took < 10_000, `${css}: failed after ${took} ms`);
       }
+    });
+
+    test("o11y_get-http-requests: ok:false is the failed requests, ok:true the successful ones", async () => {
+      const { call, getCtx } = harness;
+      await call("navigation_go-to", { url: `${siteUrl}/page?tag=OK`, tabId: "ok" });
+      await (await getCtx("ok")).page.evaluate(() => Promise.allSettled(["/api/ping", "/500", "http://127.0.0.1:1/refused"].map((u) => fetch(u))));
+      const paths = async (ok) => JSON.parse(await call("o11y_get-http-requests", { tabId: "ok", ok })).requests.map((r) => new URL(r.url).pathname).filter((p) => p !== "/favicon.ico").sort();
+      await until(async () => (await getCtx("ok")).getHttpRequests().length >= 4, "all four requests in the log"); // each is added a moment after its response
+      assert.deepStrictEqual(await paths(false), ["/500", "/refused"]);
+      assert.deepStrictEqual(await paths(true), ["/api/ping", "/page"]);
     });
 
     test("ctx.close() closes only that session's page", async () => {
