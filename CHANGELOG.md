@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.8.0 — see what a site checks
+
+Upgrading from v0.7.x: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. Restart your MCP client to see the two new tools. No dependency changes, and nothing to change in your MCP config.
+
+- **New: `fingerprint_log`.** Records which script of a page checks what about your browser: navigator, screen, plugins, canvas, WebGL, audio, fonts and more, also from iframes, workers and code made on the fly, which is counted for the script that made it. You start it for a tab, open the page, and read. It changes nothing a page can find, but such calls take milliseconds longer, so it is off until you start it.
+- **New: `scripts_save`.** Writes all of a page's JavaScript and WebAssembly to a folder, with an `index.json` that says which script made which. With `fingerprint_log` running, code that ran once and is gone from the page is in it too.
+- **Your AI is told to turn stealth on first.** The relay's instructions now say to call `stealth_apply` before opening a shop or another site that may block bots. It only helps when it is on before the site looks. Broker mode.
+- **`script_search`** works while `fingerprint_log` records. A script that gives itself another name (`sourceURL`) is listed under its real address.
+- **The weekly check with the newest Brave** covers the two new tools as well.
+
 ## v0.7.0 — sites see an ordinary Brave
 
 Upgrading from v0.6.x: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. In legacy mode (the macOS and Linux default), restart your MCP client. No dependency changes, and nothing to change in your MCP config.

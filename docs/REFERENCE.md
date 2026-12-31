@@ -5,7 +5,7 @@ The slim README at the root of the repo is for getting up and running. This file
 ## Contents
 
 - [Tool catalog](#tool-catalog)
-  - [First-party tools (24)](#first-party-tools-24)
+  - [First-party tools (26)](#first-party-tools-26)
   - [Forwarded upstream tools (51)](#forwarded-upstream-tools-51)
   - [Results in broker mode](#results-in-broker-mode)
   - [Toolsets (hidden by default)](#toolsets)
@@ -35,11 +35,11 @@ The slim README at the root of the repo is for getting up and running. This file
 
 ## Tool catalog
 
-**75 tools total = 24 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
+**77 tools total = 26 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
 
 Both layers are merged into a single `tools/list` response, so to your MCP client they all just look like "tools the relay provides."
 
-### First-party tools (24)
+### First-party tools (26)
 
 #### 🔬 Performance & diagnostics
 
@@ -82,6 +82,8 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 | `network_log` | What the tab sent and received: requests with the function that started them, the names of the cookies sent, WebSocket and EventSource messages, from iframes and workers too ([more](#network_log-and-script_search)) | `since` (a click's `networkMarker`), `text`, `id` (one entry in full) | Which request did this button send, and from where in the code? |
 | `script_search` | Find a string in the JavaScript the tab has loaded: files, inline code, `eval`, iframes, workers | `query`, `regex`, `urlFilter` | Where is this request header built? |
 | `site_report` | What the site in the tab runs on, with the evidence for each finding: bot protection, hosting, framework, outside services, and the API routes it called ([more](#site_report)) | none | Which bot protection does this shop use, and which API gives the price? |
+| `fingerprint_log` | Record which script of a page checks what about the browser: navigator, screen, canvas, WebGL, audio, fonts and more; also in iframes, workers and generated code ([more](#fingerprint_log-and-scripts_save)) | `action: "start"\|"read"\|"stop"` | What does this bot protection look at? |
+| `scripts_save` | Save a page's JavaScript and WebAssembly to a folder, with an `index.json` that says which script made which ([more](#fingerprint_log-and-scripts_save)) | `outputDir` (a new or empty folder) | Read a minified script in your editor |
 
 ##### `network_log` and `script_search`
 
@@ -90,8 +92,36 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 - **Who sent it:** `from` is the call stack's first three functions, `id` gives up to 20. An `await` in between ends the stack: the callers before it are only known to a debugger, which `network_log` does not switch on.
 - **Cookies are listed by name.** The values of the `Cookie` and `Set-Cookie` headers are never recorded: `cookies_export` is the tool for those. A login the browser adds itself (HTTP Basic, a proxy's) is named but not shown, and one written in an address (`http://name:password@host/`) shows as `***`. Everything else is shown as it was sent, also an `Authorization` header the page set and a token in a URL or a body.
 - **Limits:** the last 1,000 requests and 1,000 messages of a tab (`incomplete` says when some of what you asked for is gone). URLs, header values and messages are cut at 4,096 characters. Of a request body `text` searches the first 16,384 characters (all of one that is a file or a Blob, which is read when you ask), and `id` shows 8,000; of the headers `id` shows 8,000 characters each way. `noResponseBody` and `noRequestBody` say why an entry comes without one: a redirect, still loading, not text, or gone with its page, iframe or worker. When a server asks for a login and the browser sends the request again with it, the headers are those of the first try. Event-stream messages are those of an `EventSource`; a stream the page reads with `fetch()` is one response that is "still loading" until it ends.
-- **Not in the list unless you ask with `types`:** images, fonts, styles, scripts, media, manifests and preflights. `leftOut` counts them. **Not covered:** service workers, shared workers, popups, and what a page sends at the moment it is left (`sendBeacon` or a `keepalive` fetch on `pagehide`): the browser reports none of it. In legacy mode recording starts with the first `network_log`, `script_search` or `site_report` call on the tab.
-- **`script_search` finds what is written out in a script that has loaded.** A name put together while the code runs, a script that loads later, or code that ran once and is gone from memory is not found. A match without a URL is `eval` code or a helper the relay itself runs in the page. A frame that is busy or behind a dialog is given up on after 15 seconds and counted in `notSearched`. A `regex` with `.*` can take very long on a minified file, and the page stands still while the browser looks: use a plain string, or `[^;]*`. `stopped` says when finding the places took too long and matches may be missing. The browser's debugger is on only while it searches, and `debugger` statements don't stop the page.
+- **Not in the list unless you ask with `types`:** images, fonts, styles, scripts, media, manifests and preflights. `leftOut` counts them. **Not covered:** service workers, shared workers, popups, and what a page sends at the moment it is left (`sendBeacon` or a `keepalive` fetch on `pagehide`): the browser reports none of it. In legacy mode recording starts with the first call of one of the tools in this table on the tab, `capture_xhr` aside.
+- **`script_search` finds what is written out in a script that has loaded.** A name put together while the code runs, a script that loads later, or code that ran once and is gone from memory is not found. A match without a URL is generated code (`eval`) or a helper the relay itself runs in the page. A frame that is busy or behind a dialog is given up on after 15 seconds and counted in `notSearched`. A `regex` with `.*` can take very long on a minified file, and the page stands still while the browser looks: use a plain string, or `[^;]*`. `stopped` says when finding the places took too long and matches may be missing. The browser's debugger is on only while it searches (or while `fingerprint_log` records), and `debugger` statements don't stop the page.
+
+##### `fingerprint_log` and `scripts_save`
+
+Call `fingerprint_log` with `action: "start"`, open or reload the page, use it, then call it again to read. A shortened answer, for a [public bot test](https://deviceandbrowserinfo.com/are_you_a_bot):
+
+```jsonc
+{
+  "recording": true,
+  "countsTooLow": ["CanvasRenderingContext2D.fillText()", …],
+  "pages": [{
+    "url": "https://deviceandbrowserinfo.com/are_you_a_bot",
+    "scripts": [
+      { "script": "https://fingerprint-scan.com/v1/fp.js", "generated": 1,
+        "checks": { "Navigator.plugins": 3, "WebGLRenderingContext.getParameter()": 24, … } }, …
+    ]
+  }]
+}
+```
+
+- **What it watches** is a list of the features that tell one browser, computer or automation tool from another: [`src/fingerprint-reads.js`](../src/fingerprint-reads.js). A check that isn't on the list is not seen. A property shows as `Navigator.webdriver`, a function call with `()`.
+- **Which script:** the file, or the page itself for a script written in it (`(inline)`). `generated` is the number of scripts that one made while it ran (`eval`, `new Function`, a script tag it filled) and that did the checks; code made by generated code counts for the file it all began with. `in` says `iframe` or `worker`. `(no URL: …)` is code without a known maker, which includes what the relay's own tools run in the page. What Brave's ad blocker and most extensions run is left out.
+- **Start first, then load the page.** On a page that is open already it sees only what is checked from then on. It keeps the last five pages of the tab; pages where nothing was checked are left out. `start` begins from nothing.
+- **How it works:** the browser's debugger stops at each call for a moment, notes the script that made it, and goes on. The functions themselves are not changed, so there is nothing to find in the page: with stealth on, the same page reads the same values as in an ordinary Brave (`test/stealth.test.js`), and the test above says "human" while it is recorded. **A page can still notice that such calls take a few milliseconds**, and it loads more slowly: the start page of a large shop took 6 seconds instead of 2.5. So it is off until you start it, and `stop` ends it.
+- **Counts are "at least":** a function that is called 25 times gets a rest, first for a quarter of a second, then for twice as long each time. `countsTooLow` names those. Another script's check of the same function in that time is missed.
+- **`scripts_save`** writes one file for each script (`012-app.js`, `013-app-inline.js`, `014-generated.js`, `015-wasm.wasm`), numbered in the order they loaded, and `index.json` with the `url`, `kind`, `in`, `madeBy` (the file whose code made it) and `bytes` of each. The same script a second time is one file with a count (`copies`). It writes into a new or empty folder only.
+- **Record for a full set.** Without `fingerprint_log` the browser has dropped some of the code that ran once, and doesn't say what made which; `note` says so. While recording it keeps such code, up to 100 MB.
+- **Not covered:** service workers, shared workers and popups. Functions that belong to JavaScript itself (`Date`, `Intl`, `Function.toString`) are watched in the page, its workers and iframes of other sites, not in iframes of the same site. While recording, don't use the `debug` toolset in the same tab: both answer when the page stops.
+- **What you do with it** is your responsibility: look at your own sites, or at sites you may examine.
 
 ##### `site_report`
 
@@ -415,7 +445,7 @@ Claude session N ── stdio ──▶ shim ───────────�
       ┌────────────── broker (node src/broker/main.js, detached, de-elevated) ──────────────┐
       │ one MCP server per connection (cached catalog, toolsets, elicitation per session)   │
       │ SessionRegistry: (connection, tabId) → upstream session context = one window        │
-      │ browser-devtools-mcp IN-PROCESS (loaded on the first tools/call) + the 24 own-tools │
+      │ browser-devtools-mcp IN-PROCESS (loaded on the first tools/call) + the 26 own-tools │
       │ BraveSupervisor: launch, PID, crash → relaunch, graceful close                      │
       │ CdpProxy: CDP for upstream + own-tools, ws://127.0.0.1:<port>/<secret>/…            │
       │ control channel (broker:status / broker:stop) · the one relay Inspector (optional)  │
@@ -461,13 +491,13 @@ Claude session N ── stdio ──▶ shim ───────────�
                                             │ CDP (Playwright connectOverCDP)
                                             │
                                        relay's own-tools
-                                       (this repo, 24 tools)
+                                       (this repo, 26 tools)
 ```
 
 **How it works:**
 
 - 📥 The relay receives MCP messages on stdin from your client.
-- 📋 `tools/list` → serves the upstream catalog from a disk cache (`<repo>/.cache/upstream-catalog.json`, or a per-user cache dir if the repo is read-only) merged with the 24 own-tool definitions, minus hidden [toolsets](#toolsets). No Brave and no long-lived upstream child: the cache is rebuilt by a short-lived upstream spawn only when the upstream build, the bundle patch, or a catalog-shaping upstream env var changes. Upstream `outputSchema`s (~62K chars) are not sent.
+- 📋 `tools/list` → serves the upstream catalog from a disk cache (`<repo>/.cache/upstream-catalog.json`, or a per-user cache dir if the repo is read-only) merged with the 26 own-tool definitions, minus hidden [toolsets](#toolsets). No Brave and no long-lived upstream child: the cache is rebuilt by a short-lived upstream spawn only when the upstream build, the bundle patch, or a catalog-shaping upstream env var changes. Upstream `outputSchema`s (~62K chars) are not sent.
 - ⚙️ `tools/call` → either forwards to the upstream child (for the 51 forwarded tools) or runs an own-tool handler directly.
 - 🔌 Both paths attach to the same Brave instance: the upstream uses `BROWSER_CDP_CONNECT_URL`, own-tools use Playwright's `chromium.connectOverCDP` against the same port.
 - 🪶 One Brave per relay process. Brave is launched **lazily on the first `tools/call`**, not at startup.
@@ -807,7 +837,7 @@ If a Brave update ever makes this impossible, nobody goes on without stealth by 
 
 **Human input.** Playwright's clicks are real input (`isTrusted` is `true`), but no hand moves like that: the pointer jumps to the middle of the button, holds it for less than a millisecond, and a field gets its whole text in one event. In a stealthed tab the pointer takes a curved path, the button and the keys are held for a moment, text of up to 80 characters is typed key by key with matching key codes (longer or multi-line text arrives in one go, like a paste), and `interaction_scroll` turns the mouse wheel.
 
-`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible. GitHub runs it with the newest Brave every week (`.github/workflows/stealth.yml`).
+`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible. GitHub runs it with the newest Brave every week (`.github/workflows/stealth.yml`). To see what a site checks for, use [`fingerprint_log`](#fingerprint_log-and-scripts_save).
 
 **Checked against public testers** (2026-12-31, Brave 157, a new profile, through the whole broker):
 
@@ -894,7 +924,7 @@ With `BROWSER_RELAY_INSPECTOR_PORT` set, the **broker** hosts the one Inspector.
 |---|---|
 | **Pool overview** (`/`) — slot grid (claimed / idle / orphan), cookie-source freshness card, vault summary. Orphan slots get a **Reap** button that clears the stale lock + kills any leftover Brave processes holding that user-data-dir. | ![Pool overview](./screenshots/01-pool-overview.png) |
 | **Slot detail** (`/slot/N`) — per-slot live activity feed (request → response cards, last 100), click any event to see request JSON + response + timing in the Detail card. Empty in standalone mode; live in in-process mode. | ![Slot detail](./screenshots/02-slot-detail.png) |
-| **Tools catalog** (`/tools`) — all 75 tools (24 first-party + 51 forwarded), filter + per-tool detail | ![Tools catalog](./screenshots/03-tools-catalog.png) |
+| **Tools catalog** (`/tools`) — all 77 tools (26 first-party + 51 forwarded), filter + per-tool detail | ![Tools catalog](./screenshots/03-tools-catalog.png) |
 | **Activity history** (`/activity`) — cross-slot ring buffer of the last ~200 MCP tool calls, with filter pills (All / Requests / Responses / Errors) and time-range picker (5m / 1h / 24h). Empty in standalone mode. | ![Activity history](./screenshots/04-activity-history.png) |
 | **Settings** (`/settings`) — resolved config, env-var booleans, paste-ready `local-config.json` snippet | ![Settings](./screenshots/06-settings.png) |
 
