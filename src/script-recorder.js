@@ -39,7 +39,7 @@ const startScript = (t) => `const ${NOTES} = (${notebook})(${t.number}, "${NOTES
 ${t.kind === "worker" ? "" : `{
   const find = document.querySelector.bind(document);
   new MutationObserver((_, seen) => {
-    if (!find("script")) return;
+    if (!find("script, [onload], [onerror]")) return;
     seen.disconnect();
     for (let i = 0; i < 20 && !${NOTES}.watched(); i++) debugger; // again if a "go on" meant for the page before ends it
   }).observe(document, { childList: true, subtree: true });
@@ -253,7 +253,7 @@ class ScriptRecorder {
     if (kind !== "worker") return;
     const made = session.send("Runtime.evaluate", { expression: startScript(t) });
     made.catch(() => this.ended(session));
-    const armed = within(ARM_MS, made.then(() => this.arm(t))).catch(() => {});
+    const armed = within(ARM_MS, made.then(() => this.armNow(t))).catch(() => {});
     const { send } = session;
     session.send = async (method, params) => {
       if (method === "Runtime.runIfWaitingForDebugger") {
@@ -270,6 +270,7 @@ class ScriptRecorder {
     const top = frameId === t.frameId; // else a frame of the same site inside it
     if (top) {
       t.armed = undefined;
+      t.waits = undefined;
       t.calls = {};
       t.page.unwatched.delete(t);
       if (t.kind === "page") {
@@ -283,7 +284,7 @@ class ScriptRecorder {
 
   async paused(t, { callFrames: [frame] }) {
     const script = t.scripts.get(frame?.location.scriptId);
-    if (this.targets.get(t.session) === t && script?.url === startOf(t)) await this.arm(t, script.contextId);
+    if (this.targets.get(t.session) === t && script?.url === startOf(t)) await this.armNow(t, script.contextId);
     t.session.send("Debugger.resume").catch(() => {});
   }
 
@@ -303,21 +304,25 @@ class ScriptRecorder {
   }
 
   /** Once for each document of the session's own frame; those of the same site inside it have the breakpoints too. */
-  arm(t, contextId, later) { return t.armed ??= within(WAIT_MS, this.setBreakpoints(t, contextId, later)).catch(() => {}); } // the tab may go on to another page meanwhile
+  arm(t, contextId) { return t.armed ??= within(WAIT_MS, this.setBreakpoints(t, contextId)).catch(() => {}); } // the tab may go on to another page meanwhile
 
-  /** For a document that doesn't have to stop, as it has the breakpoints of another session: that one can end before its own. */
-  async armLater(t, contextId) {
-    await delay(LATER_MS, undefined, { ref: false });
-    this.queue = this.queue.then(() => (this.targets.get(t.session) === t && !t.session._closed && !t.armed ? this.arm(t, contextId, true) : undefined));
+  /** For a document or a worker that waits for it, maybe while armLater() is at it already. */
+  armNow(t, contextId) {
+    t.waits ??= Date.now() + ARM_MS;
+    return this.arm(t, contextId);
   }
 
-  /** With the list of any notebook: a function of the browser's is one in all documents of a process. `later`: nothing waits for it. */
-  async setBreakpoints(t, contextId, later) {
+  /** For a document that has no script yet, or doesn't stop, as it has the breakpoints of another session: that one can end before its own. */
+  async armLater(book) {
+    const { t, contextId } = book;
+    await delay(LATER_MS, undefined, { ref: false });
+    this.queue = this.queue.then(() => (this.books.has(book) && !t.session._closed && !t.armed ? this.arm(t, contextId) : undefined));
+  }
+
+  /** With the list of any notebook: a function of the browser's is one in all documents of a process. `t.waits`: until when something waits for it. */
+  async setBreakpoints(t, contextId) {
     const { session, page } = t;
-    const until = later ? Infinity : Date.now() + ARM_MS;
     const evaluate = async (code, inContext = contextId) => (await session.send("Runtime.evaluate", { expression: ours(code), contextId: inContext })).result.objectId;
-    // finds nothing, but frees memory first; sometimes Brave still holds the page before
-    if (t.kind !== "worker" && !later) await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("({ __proto__: null })") });
     const { result } = await session.send("Runtime.getProperties", { objectId: await evaluate(`${NOTES}.functions`), ownProperties: true });
     const functions = result.filter((p) => p.value?.type === "function");
     const last = functions.pop();
@@ -327,9 +332,14 @@ class ScriptRecorder {
     const watch = async ({ name, value: { objectId } }) => page.stopped.has(name) || session.send("Debugger.setBreakpointOnFunctionCall", {
       objectId, condition: ours(`typeof ${NOTES} === "object" && ${NOTES}.note(${JSON.stringify(name)}, ${t.number}${name ? "" : said})`, `${ASK}/${t.number}/${name}`),
     }).then(({ breakpointId }) => { set++; t.breakpoints[name] = breakpointId; }, (e) => { refused = e; }); // its page is gone, or a new Brave can't do this
-    while (functions.length && Date.now() < until) {
-      if (later) await atEase(() => watch(functions.shift()));
-      else await Promise.all(functions.splice(0, AT_ONCE).map(watch));
+    let freed = t.kind === "worker";
+    while (functions.length && !(Date.now() > t.waits)) {
+      if (!t.waits) await atEase(() => watch(functions.shift()));
+      else if (freed) await Promise.all(functions.splice(0, AT_ONCE).map(watch));
+      else { // finds nothing, but frees memory first; sometimes Brave still holds the page before
+        freed = true;
+        await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("({ __proto__: null })") });
+      }
     }
     await watch(last);
     await Promise.all([...this.books].filter((b) => b.t === t).map((b) => evaluate(`${NOTES}.watched()`, b.contextId).catch(() => {})));
@@ -356,7 +366,7 @@ class ScriptRecorder {
     this.books.add(book);
     try {
       if (top && t.kind === "page") page.url = address(await ask(`${NOTES}.url`));
-      if (top || t.kind === "iframe") this.armLater(t, book.contextId);
+      if (top || t.kind === "iframe") this.armLater(book);
       while (this.targets.get(t.session) === t) await book.read("next");
     } catch { // the document, iframe or worker is gone
       if (t.session._closed) this.ended(t.session);

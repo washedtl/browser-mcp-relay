@@ -100,11 +100,14 @@ const PAGES = {
     const { toString } = frame().Function.prototype; setTimeout(() => { toString.call(Date); window.done = true; }, 100);</script>`,
   // of a script from another site Brave tells a page less, so the recorder too
   "/foreign": (other) => `<!doctype html><title>foreign</title><script src="${other}/foreign.js?a=(1)"></script>`,
-  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>window.make = (n) => { for (let i = 0; i < n; i++) new Function("return " + i); }; make(19000); window.later();</script>`,
+  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>const kept = []; window.make = (n) => { for (let i = 0; i < n; i++) kept.push(new Function("return " + i)); }; make(19000); window.later();</script>`,
   "/ending": (other) => `<!doctype html><title>ending</title><script>const w = new Worker(URL.createObjectURL(new Blob(["navigator.userAgent; postMessage(1)"]))); w.onmessage = () => w.terminate();</script><iframe src="${other}/frame"></iframe>`,
   // the first script comes long after the rest
   "/slow": (other) => ["<!doctype html><title>slow</title><p>text</p>", `<iframe src="${other}/slow2"></iframe><script>window.began = performance.now(); navigator.webdriver;</script>`],
   "/slow2": () => ["<!doctype html><p>text</p>", "<script>navigator.vendor;</script>"],
+  // goes on to a page whose first script isn't there yet a second after this one has started
+  "/hop": () => "<!doctype html><title>hop</title><script>setTimeout(() => location.assign('/slow'), 400);</script>",
+  "/onload": () => "<!doctype html><title>onload</title><body onload='navigator.webdriver'><img src='data:,' onerror='navigator.platform'>",
   // no script but those of the iframes
   "/wrap": (other) => `<!doctype html><title>wrap</title><iframe src="/same"></iframe><iframe src="${other}/wrap2"></iframe>`,
   "/wrap2": () => `<!doctype html><iframe src="/worker.html"></iframe>`,
@@ -361,7 +364,32 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.deepStrictEqual([scriptOf(read, "/same")?.checks, scriptOf(read, "/worker.html")?.checks], [{ "Navigator.vendor": 1 }, { "Navigator.language": 1 }]);
   });
 
-  test("a page whose only code is in attributes is recorded a moment later", async () => {
+  test("a page left within a second, for one whose first script comes late: the next is watched all the same", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/hop`);
+    await ctx.page.waitForFunction(() => window.began);
+    assert.deepStrictEqual(scriptOf(await log(), "/slow").checks, { "Navigator.webdriver": 1 });
+  });
+
+  test("a first script that comes late, after a page with a lot in memory, isn't held up for longer than another", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/heavy`);
+    await until(async () => (await ctx.page.evaluate(() => performance.now())) > 1500, "it to be watched as well");
+    await ctx.page.goto(`${base}/slow`);
+    const report = await log();
+    assert.ok(scriptOf(report, "/slow")?.checks["Navigator.webdriver"] || report.pages.at(-1).watchedLate.includes("Navigator.webdriver"), JSON.stringify(report));
+    const waited = (await ctx.page.evaluate(() => window.began)) - SLOW_MS;
+    assert.ok(waited < 7000, `it waited ${Math.round(waited)} ms`);
+  });
+
+  test("a page whose only code is in attributes that run by themselves is recorded from its start on", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/onload`);
+    await until(async () => scriptOf(await log(), "/onload")?.checks["Navigator.webdriver"], "the load's read");
+    assert.strictEqual(scriptOf(await log(), "/onload").checks["Navigator.platform"], 1);
+  });
+
+  test("a page whose only code is in attributes that wait for the user is recorded a moment later", async () => {
     await log("start");
     await ctx.page.goto(`${base}/handler`);
     await until(async () => {

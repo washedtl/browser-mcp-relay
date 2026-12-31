@@ -72,7 +72,7 @@ test("scripts_save: a frame or worker that gives no answer is told of; the other
   const { page, session } = fakePage({ "Debugger.enable": (_, s) => { s.emit("Debugger.scriptParsed", parsed("1", "http://a/1.js")); return {}; }, "Debugger.getScriptSource": () => ({ scriptSource: "x" }) });
   const { session: stuck } = fakePage({ "Debugger.enable": () => new Promise(() => {}) });
   page._connection.toImpl().delegate._networkManager._sessions.set(stuck, { session: stuck, isMain: false });
-  const r = await run(scriptsSave, { outputDir: path.join(tmp, "out") }, { page, waitMs: 100 });
+  const r = await run(scriptsSave, { outputDir: path.join(tmp, "out") }, { page, waitMs: 1000 });
   assert.strictEqual(r.files, 1);
   assert.match(r.note, /1 of 2 frames and workers gave no answer/);
   assert.ok(session.sent.includes("Debugger.disable"));
