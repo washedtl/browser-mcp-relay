@@ -143,7 +143,7 @@ class PipeConnection extends EventEmitter {
   /**
    * @param {import('stream').Writable} out — the child's stdio[3] (Brave reads it)
    * @param {import('stream').Readable} inp — the child's stdio[4] (Brave writes it)
-   * Emits 'message' (every message that is not a reply to call()) and 'close' (reason), once.
+   * Emits 'message' (every message that is not a reply to call(), nor one that `skips`, if set, says true to) and 'close' (reason), once.
    */
   constructor(out, inp) {
     super();

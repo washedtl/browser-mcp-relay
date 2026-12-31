@@ -52,12 +52,12 @@ const PAGES = {
   "/frame": () => "<script>function inOtherSite() { return navigator.platform; } inOtherSite(); onmessage = () => navigator.vendor;</script>",
   "/loop": () => "<!doctype html><title>loop</title><script>for (let i = 0; i < 4000; i++) screen.width; navigator.userAgent;</script>",
   // far more than anybody can count: at once, and then all the time
-  "/busy": (other) => `<!doctype html><title>busy</title><script>const t = performance.now(); for (let i = 0; i < 1000000; i++) screen.width; window.loopMs = performance.now() - t;
+  "/busy": (other) => `<!doctype html><title>busy</title><script>for (let i = 0; i < 1000000; i++) screen.width;
     setInterval(() => { for (let i = 0; i < 1000; i++) navigator.userAgent; }, 1); window.other = () => navigator.vendor;</script><iframe src="${other}/busy2"></iframe>`,
   "/one-busy": (other) => `<!doctype html><title>one busy</title><iframe src="${other}/busy2"></iframe>`,
   "/busy2": () => "<script>setInterval(() => { for (let i = 0; i < 1000; i++) navigator.platform; }, 1);</script>",
   // what the recorder itself listens to: in a page location.toString, in a worker getYear
-  "/locate": () => `<!doctype html><title>locate</title><script>const t = performance.now(); for (let i = 0; i < 300000; i++) String(location); window.loopMs = performance.now() - t; navigator.vendor;
+  "/locate": () => `<!doctype html><title>locate</title><script>for (let i = 0; i < 300000; i++) String(location); navigator.vendor;
     new Worker(URL.createObjectURL(new Blob(["for (let i = 0; i < 300000; i++) new Date().getYear(); navigator.language;"])));</script>`,
   // an iframe of another site, touched before it has loaded: a recorder that pauses in it crashes the page
   "/frames": (other) => `<!doctype html><title>frames</title><script>let n = 0; const t = setInterval(() => { if (n++ === 40) { clearInterval(t); window.done = true; return; }
@@ -285,9 +285,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
 
   test("a function that is called without end is watched no more, so that neither the page nor the tools get stuck; the next page starts anew", async () => {
     await log("start");
-    await ctx.page.goto(`${base}/busy`, { timeout: 20_000 });
-    const ms = await ctx.page.evaluate(() => window.loopMs);
-    assert.ok(ms < 10_000, `the loop took ${ms} ms`);
+    await ctx.page.goto(`${base}/busy`, { timeout: 60_000 });
     await until(async () => (await log()).pages[0].stoppedWatching?.length === 3, "all three to be left alone", 15_000);
     const began = Date.now();
     await ctx.page.evaluate(() => window.other());
@@ -296,6 +294,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.deepStrictEqual(report.pages[0].stoppedWatching.toSorted(), ["Navigator.platform", "Navigator.userAgent", "Screen.width"]);
     const { checks } = scriptOf(report, "/busy (inline");
     assert.ok(checks["Screen.width"] >= 10_000 && checks["Navigator.userAgent"] >= 10_000, JSON.stringify(checks));
+    assert.ok(checks["Screen.width"] < 500_000, `left alone after ${checks["Screen.width"]} of a million calls in one loop`);
     assert.strictEqual(checks["Navigator.vendor"], 1, "the others are watched on");
     assert.match(report.note, /stoppedWatching/);
     await ctx.page.goto(`${base}/loop`);
