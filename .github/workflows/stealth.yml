@@ -27,6 +27,9 @@ on:
       - "test/stealth*.test.js"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   stealth:
     runs-on: windows-latest
