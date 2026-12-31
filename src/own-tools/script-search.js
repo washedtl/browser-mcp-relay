@@ -8,7 +8,7 @@
 
 const { errorResult, intArg, fitJson, finishes } = require("./_tool-args.js");
 const { within, address } = require("../network-recorder.js");
-const { withScripts, sessionsOf } = require("../script-recorder.js");
+const { withScripts, sessionsOf, TOO_MANY } = require("../script-recorder.js");
 
 const PARALLEL = 16;
 const WAIT_MS = 15_000;
@@ -69,13 +69,15 @@ module.exports = {
     const search = { query: args.query, isRegex: !!args.regex, caseSensitive: !!args.caseSensitive };
     const sessions = sessionsOf(page);
     let slowFilter = false;
+    let tooMany = false;
     const results = await Promise.all(sessions.map((s) => within(waitMs, searchSession(page, s, urlFilter, search)).catch((e) => { // an iframe or worker may go away meanwhile, or be stuck
       slowFilter ||= e === SLOW_FILTER;
+      tooMany ||= e === TOO_MANY;
       return null;
     })));
     if (slowFilter) return errorResult(`script_search: ${SLOW_FILTER.message}`);
     const notSearched = results.filter((r) => r === null).length;
-    if (notSearched === results.length) return errorResult("script_search: the page gave no answer (a dialog is open, its code is busy, or it is closing or navigating); try again");
+    if (notSearched === results.length) return errorResult(`script_search: ${tooMany ? TOO_MANY.message : "the page gave no answer (a dialog is open, its code is busy, or it is closing or navigating); try again"}`);
 
     const matches = [];
     let total = 0;

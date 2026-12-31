@@ -15,7 +15,7 @@
 //   page    a script of ours at the start of each document makes the notebook,
 //   iframe  and stops with `debugger` just before the site's first script runs,
 //           until the breakpoints are set. Not earlier: when a document that
-//           has no more than its <html> is removed during a stop, its process
+//           has no more than its root element is removed during a stop, its process
 //           crashes, and with it all other iframes of that site; and the memory
 //           of the page before is not free yet, all of which Brave goes through
 //           for each breakpoint. Documents of one process share the breakpoints,
@@ -39,7 +39,7 @@ const startScript = (t) => `const ${NOTES} = (${notebook})(${t.number}, "${NOTES
 ${t.kind === "worker" ? "" : `{
   const find = document.querySelector.bind(document);
   new MutationObserver((_, seen) => {
-    if (!find("script, [onload], [onerror]")) return;
+    if (!find(":root > *") || !find("script, [onload], [onerror]")) return;
     seen.disconnect();
     for (let i = 0; i < 20 && !${NOTES}.watched(); i++) debugger; // again if a "go on" meant for the page before ends it
   }).observe(document, { childList: true, subtree: true });
@@ -47,7 +47,7 @@ ${t.kind === "worker" ? "" : `{
 //# sourceURL=${startOf(t)}`;
 
 const MAX_PAGES = 5;
-const MAX_SCRIPTS = 20_000; // of one page, iframe of another site or worker
+const MAX_SCRIPTS = 20_000; // of one page with its iframes and workers
 const KEEP_BYTES = 1e8; // of scripts that ran once and are gone from the page
 const WAIT_MS = 15_000;
 const READ_MS = 1_000;
@@ -55,6 +55,7 @@ const ARM_MS = 3_000; // for as long, about, a page waits to start; what is not 
 const AT_ONCE = 20; // breakpoints
 const MAX_CALLS = 10_000; // of one function in one page
 const LATER_MS = 1_000;
+const AT_A_TIME = 10_000; // scripts in a second, of all recorded tabs
 
 const NO_URL = "(unknown: code without a URL, such as a setTimeout string, a javascript: link or what the relay itself runs in the page)";
 
@@ -119,6 +120,32 @@ const kindOf = ({ isMain }) => (isMain ? "page" : isMain === undefined ? "worker
 /** Where a script runs: undefined for the page itself. */
 const placeOf = (manager, kind, script) => (kind !== "page" ? kind : script.frameId === manager._page.mainFrame()._id ? undefined : "iframe");
 
+const TOO_MANY = new Error("the page makes too many scripts: it generates code without end");
+const bySession = new Map(); // CDP session id → target, or what withScripts() has instead, until the Debugger is off there
+let second = { since: 0, made: 0, by: new Map() }; // by: recorder → how many
+/**
+ * The broker asks this of each Debugger.scriptParsed that comes from Brave: false for one that needn't be passed on.
+ * What comes faster than Node reads it holds up every session, and by the time a recorder gets to see it far more has come in.
+ * So watched calls are only counted here, and when too many scripts come in a second, the recordings and tools they come for give up.
+ */
+function heard(sessionId, url) {
+  const t = bySession.get(sessionId);
+  if (!t?.recorder.recording) return !t;
+  if (url.startsWith(ASK)) {
+    t.recorder.called(t, url);
+    return false;
+  }
+  const now = performance.now();
+  if (now - second.since > 1000) second = { since: now, made: 0, by: new Map() };
+  second.by.set(t.recorder, (second.by.get(t.recorder) || 0) + 1);
+  if (++second.made > AT_A_TIME) {
+    for (const [r, made] of second.by) if (made > AT_A_TIME / 10) r.giveUp();
+    second.since = 0;
+  }
+  return t.recorder.recording;
+}
+const hearNoMore = (t) => bySession.get(t.session._sessionId) === t && bySession.delete(t.session._sessionId);
+
 const byNumber = new Map(); // number → target, of all recorded tabs: those with a process in common use each other's breakpoints
 let sessions = 0;
 
@@ -126,12 +153,13 @@ class ScriptRecorder {
   constructor(page) {
     this.page = page;
     this.recording = false;
-    this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, stopped, unwatched, missed, ended}, the newest last
+    this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, stopped, unwatched, missed, ended, made}, the newest last
     this.targets = new Map(); // session → target
     this.books = new Set(); // the notebooks of the documents and workers there are now
+    this.stops = new Set(); // for each document that is stopped now, those that came meanwhile in place of another
     this.queue = Promise.resolve();
     this.manager = networkRecorder(page).manager;
-    page.on("close", () => { for (const t of this.targets.values()) this.drop(t); });
+    page.on("close", () => { for (const t of this.targets.values()) { this.drop(t); hearNoMore(t); } });
     const { manager } = this;
     const { addSession, removeSession } = manager;
     manager.addSession = (session, workerFrame, isMain) => {
@@ -165,12 +193,14 @@ class ScriptRecorder {
     }));
   }
 
-  /** A page that makes code without end: Brave tells of each piece, which holds up all that goes through this process. */
-  giveUp(t) {
-    t.off();
-    t.session.send("Debugger.disable").catch(() => {});
-    if (this.gaveUp) return; // one that comes after another, and would end what was started since
+  /** Ends the recording at once, everywhere in the tab: what is told until Brave has done so has to be read as well. */
+  giveUp() {
     this.gaveUp = true;
+    this.recording = false;
+    for (const t of this.targets.values()) {
+      t.off();
+      t.session.send("Debugger.disable").catch(() => {});
+    }
     this.stop().catch(() => {});
   }
 
@@ -182,8 +212,10 @@ class ScriptRecorder {
     await Promise.all(targets.map((t) => within(WAIT_MS, inTurn(t.session, async () => {
       try {
         await t.session.send("Debugger.disable"); // takes the breakpoints with it
+        if (this.gaveUp) t.session.send("HeapProfiler.collectGarbage").catch(() => {}); // see withScripts()
       } finally {
         t.off(); // not before: a page that stopped meanwhile has to go on
+        hearNoMore(t);
       }
       const added = await t.startScript;
       if (added) await t.session.send("Page.removeScriptToEvaluateOnNewDocument", added);
@@ -191,7 +223,7 @@ class ScriptRecorder {
   }
 
   /** The session's scripts while it is recorded, else undefined. */
-  scriptsOf(session) { return this.targets.get(session)?.scripts; }
+  scriptsOf(session) { return this.recording ? this.targets.get(session)?.scripts : undefined; }
 
   /** Whether the page open now is recorded from its start. */
   wholePage() { return this.recording && this.pages.at(-1).whole; }
@@ -201,10 +233,11 @@ class ScriptRecorder {
 
   target(session, kind) {
     const t = {
-      session, kind, number: ++sessions, page: this.pages.at(-1),
+      recorder: this, session, kind, number: ++sessions, page: this.pages.at(-1),
       scripts: new Scripts(),
       breakpoints: {}, // function → id
       calls: {}, // see called()
+      frames: new Set(), // that have had a document
       frameId: kind === "iframe" ? [...this.manager._page.delegate._sessions].find(([, s]) => s._client === session)?.[0] : undefined,
     };
     const onScript = (e) => {
@@ -212,7 +245,7 @@ class ScriptRecorder {
       if (script.url === startOf(t)) this.documentStart(t, script);
       else if (script.url.startsWith(OWN)) return this.called(t, script.url);
       t.scripts.add(script);
-      if (t.scripts.size > MAX_SCRIPTS) this.giveUp(t);
+      if (++t.page.made > MAX_SCRIPTS) this.giveUp();
     };
     const onPaused = (e) => this.paused(t, e);
     session.on("Debugger.scriptParsed", onScript);
@@ -220,6 +253,7 @@ class ScriptRecorder {
     t.off = () => { session.off("Debugger.scriptParsed", onScript); session.off("Debugger.paused", onPaused); };
     this.targets.set(session, t);
     byNumber.set(t.number, t);
+    bySession.set(session._sessionId, t);
     if (kind === "iframe") t.page.unwatched.add(t);
     return t;
   }
@@ -234,6 +268,7 @@ class ScriptRecorder {
     const t = this.targets.get(session);
     if (!t) return;
     this.drop(t);
+    hearNoMore(t);
     const ran = [...t.scripts.values()].some(isSites);
     if (t.page.unwatched.delete(t) && ran) t.page.missed++;
     if (ran) t.page.ended++;
@@ -279,13 +314,20 @@ class ScriptRecorder {
         this.pages = [...this.pages.filter((p) => p.scripts.size).slice(1 - MAX_PAGES), t.page];
       }
     }
+    if (t.frames.has(frameId)) for (const came of this.stops) came.push({ t, contextId });
+    t.frames.add(frameId);
     this.follow({ t, contextId, frameId, page: t.page, scripts: t.scripts, known: new Map() }, top);
   }
 
   async paused(t, { callFrames: [frame] }) {
     const script = t.scripts.get(frame?.location.scriptId);
+    const came = [];
+    this.stops.add(came);
     if (this.targets.get(t.session) === t && script?.url === startOf(t)) await this.armNow(t, script.contextId);
-    t.session.send("Debugger.resume").catch(() => {});
+    await t.session.send("Debugger.resume").catch(() => {});
+    this.stops.delete(came);
+    // Brave doesn't load the rest of a document that took another's place during a stop, until the end of the next one
+    for (const { t: { session }, contextId } of came) session.send("Runtime.evaluate", { expression: ours("debugger"), contextId }).catch(() => {});
   }
 
   /**
@@ -303,23 +345,29 @@ class ScriptRecorder {
     for (const { page } of [t, owner]) page.stopped.add(name || (t.kind === "worker" ? "Date.getYear()" : "Location.toString()")); // the nameless one: see notebook()
   }
 
-  /** Once for each document of the session's own frame; those of the same site inside it have the breakpoints too. */
-  arm(t, contextId) { return t.armed ??= within(WAIT_MS, this.setBreakpoints(t, contextId)).catch(() => {}); } // the tab may go on to another page meanwhile
+  /** Once for each document of the session's own frame; those of the same site inside it have the breakpoints too. Once more when the one it was done through has gone meanwhile. */
+  arm(t, contextId) {
+    if (!t.armed) {
+      const armed = this.setBreakpoints(t, contextId).catch(() => { if (t.armed === armed) t.armed = t.waits = undefined; });
+      t.armed = armed;
+    }
+    return t.armed;
+  }
 
   /** For a document or a worker that waits for it, maybe while armLater() is at it already. */
   armNow(t, contextId) {
-    t.waits ??= Date.now() + ARM_MS;
-    return this.arm(t, contextId);
+    t.waits ??= Date.now();
+    return within(Math.max(0, t.waits + WAIT_MS - Date.now()), this.arm(t, contextId)).catch(() => {}); // the tab may go on to another page meanwhile
   }
 
   /** For a document that has no script yet, or doesn't stop, as it has the breakpoints of another session: that one can end before its own. */
   async armLater(book) {
     const { t, contextId } = book;
     await delay(LATER_MS, undefined, { ref: false });
-    this.queue = this.queue.then(() => (this.books.has(book) && !t.session._closed && !t.armed ? this.arm(t, contextId) : undefined));
+    this.queue = this.queue.then(() => (this.books.has(book) && !t.session._closed && !t.armed ? within(WAIT_MS, this.arm(t, contextId)).catch(() => {}) : undefined));
   }
 
-  /** With the list of any notebook: a function of the browser's is one in all documents of a process. `t.waits`: until when something waits for it. */
+  /** With the list of any notebook: a function of the browser's is one in all documents of a process. `t.waits`: since when something waits for it. */
   async setBreakpoints(t, contextId) {
     const { session, page } = t;
     const evaluate = async (code, inContext = contextId) => (await session.send("Runtime.evaluate", { expression: ours(code), contextId: inContext })).result.objectId;
@@ -329,11 +377,11 @@ class ScriptRecorder {
     let set = 0;
     let refused;
     const said = ", arguments.length === 2 && arguments[0], arguments.length === 2 && arguments[1]"; // see notebook()
-    const watch = async ({ name, value: { objectId } }) => page.stopped.has(name) || session.send("Debugger.setBreakpointOnFunctionCall", {
+    const watch = async ({ name, value: { objectId } }) => this.targets.get(session) !== t || page.stopped.has(name) || session.send("Debugger.setBreakpointOnFunctionCall", {
       objectId, condition: ours(`typeof ${NOTES} === "object" && ${NOTES}.note(${JSON.stringify(name)}, ${t.number}${name ? "" : said})`, `${ASK}/${t.number}/${name}`),
-    }).then(({ breakpointId }) => { set++; t.breakpoints[name] = breakpointId; }, (e) => { refused = e; }); // its page is gone, or a new Brave can't do this
+    }).then(({ breakpointId }) => { t.breakpoints[name] = breakpointId; return ++set; }, (e) => { refused = e; });
     let freed = t.kind === "worker";
-    while (functions.length && !(Date.now() > t.waits)) {
+    while (functions.length && !(Date.now() - t.waits > ARM_MS)) {
       if (!t.waits) await atEase(() => watch(functions.shift()));
       else if (freed) await Promise.all(functions.splice(0, AT_ONCE).map(watch));
       else { // finds nothing, but frees memory first; sometimes Brave still holds the page before
@@ -341,9 +389,9 @@ class ScriptRecorder {
         await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("({ __proto__: null })") });
       }
     }
-    await watch(last);
+    if (!(await watch(last))) await evaluate("1"); // fails when the document has gone; else a new Brave can't do this
     await Promise.all([...this.books].filter((b) => b.t === t).map((b) => evaluate(`${NOTES}.watched()`, b.contextId).catch(() => {})));
-    if (!set) page.refused = refused.message;
+    if (!set && refused) page.refused = refused.message;
     if (functions.length) this.setLater(t, functions, watch);
   }
 
@@ -407,7 +455,7 @@ class ScriptRecorder {
     const pages = this.pages.filter((p) => p.scripts.size || p === this.pages.at(-1));
     const kinds = (s) => Object.keys(s.checks).length;
     return {
-      recording: this.recording && !this.gaveUp,
+      recording: this.recording,
       pages: pages.map((p) => ({
         url: p.url,
         scripts: [...p.scripts.values()].sort((a, b) => kinds(b) - kinds(a)).map((s) => ({ script: s.script, ...(s.in && { in: s.in }), ...(s.made.size && { generated: s.made.size }), checks: s.checks })),
@@ -420,7 +468,7 @@ class ScriptRecorder {
   }
 }
 
-const newPage = (url, whole) => ({ url: address(url), whole, scripts: new Map(), late: new Set(), stopped: new Set(), unwatched: new Set(), missed: 0, ended: 0 });
+const newPage = (url, whole) => ({ url: address(url), whole, scripts: new Map(), late: new Set(), stopped: new Set(), unwatched: new Set(), missed: 0, ended: 0, made: 0 });
 
 const recorders = new WeakMap(); // page → ScriptRecorder
 
@@ -443,26 +491,41 @@ function withScripts(page, session, use) {
   const { manager } = networkRecorder(page);
   const kind = kindOf(manager._sessions.get(session));
   const sites = (scripts) => [...scripts.values()].filter(isSites).map((s) => ({ ...s, in: placeOf(manager, kind, s) }));
-  return inTurn(session, async () => {
+  return (turns.get(recorderOf(page)) || Promise.resolve()).then(() => inTurn(session, async () => { // a recording that ends has the Debugger still
     const recorded = recorderOf(page)?.scriptsOf(session);
     if (recorded) return use(sites(recorded));
     const scripts = new Scripts();
-    const onScript = (e) => scripts.add(describe(e));
+    let listed = false; // Brave has told of all there are
+    let later = 0;
+    const onScript = (e) => { if (listed) later++; else scripts.add(describe(e)); };
     const onPaused = () => session.send("Debugger.resume").catch(() => {}); // one that began before pauses were off
+    const recorder = { recording: true, called() {} };
+    const tooMany = new Promise((_, reject) => {
+      recorder.giveUp = () => {
+        recorder.recording = false;
+        session.send("Debugger.disable").catch(() => {});
+        reject(TOO_MANY);
+      };
+    });
+    const t = { recorder, session };
+    bySession.set(session._sessionId, t);
     session.on("Debugger.scriptParsed", onScript);
     session.on("Debugger.paused", onPaused);
     try {
-      await Promise.all([session.send("Debugger.enable"), session.send("Debugger.setSkipAllPauses", { skip: true })]);
-      return await use(sites(scripts));
+      const enabled = session.send("Debugger.enable").then(() => { listed = true; });
+      await Promise.race([tooMany, Promise.all([enabled, session.send("Debugger.setSkipAllPauses", { skip: true })])]);
+      return await Promise.race([tooMany, use(sites(scripts))]);
     } finally {
       session.off("Debugger.scriptParsed", onScript);
       session.off("Debugger.paused", onPaused);
       await session.send("Debugger.disable").catch(() => {});
+      hearNoMore(t);
+      if (later > 100 || !recorder.recording) await session.send("HeapProfiler.collectGarbage").catch(() => {}); // code made without end stays while the Debugger is on, and next time Brave would tell of it all, for up to a minute
     }
-  });
+  }));
 }
 
 /** The sessions of the page, its iframes and its workers. */
 const sessionsOf = (page) => [...networkRecorder(page).manager._sessions.keys()].filter((s) => !s._closed); // Playwright keeps those of ended workers
 
-module.exports = { startRecording, recorderOf, withScripts, sessionsOf };
+module.exports = { startRecording, recorderOf, withScripts, sessionsOf, heard, TOO_MANY };

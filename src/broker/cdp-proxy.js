@@ -56,6 +56,7 @@ const crypto = require("node:crypto");
 const http = require("node:http");
 const { QuietRuntime } = require("./quiet-runtime.js");
 const { HumanInput } = require("./human-input.js");
+const { heard } = require("../script-recorder.js");
 
 const REDACTED = "<redacted>";
 
@@ -500,6 +501,7 @@ class CdpProxy {
     }
     const client = this._owner.get(msg.sessionId);
     if (!client) return; // a session whose client already left
+    if (msg.method === "Debugger.scriptParsed" && !heard(msg.sessionId, msg.params.url)) return;
     if (msg.method === "Target.attachedToTarget" && msg.params && msg.params.sessionId) {
       this._own(msg.params.sessionId, client);
       this.quiet.attached(msg.params.sessionId, msg.params.targetInfo, msg.sessionId);

@@ -79,7 +79,7 @@ module.exports = {
     const notes = [
       ended && `Workers or iframes of other sites that have ended, with their code: ${ended} (not in the folder; save while they run).`,
       !recorderOf(page)?.wholePage() ? "The page isn't being recorded from its start: code that ran once may be missing, and what made which is not known. To have both, call fingerprint_log with action: \"start\", open the page in the tab it returns, and save there to another folder."
-        : index.some((r) => r.kind === "generated" && !r.madeBy) && "Generated scripts without madeBy, and those made by them, are most likely the relay's own: snapshots, execute and other tools run some in the page. For a folder without them, open the page with includeSnapshot: false and save first.",
+        : index.some((r) => r.kind === "generated" && !r.madeBy) && "Generated scripts without madeBy, and those made by them, are most likely the relay's own, or code from a setTimeout string: snapshots, execute and other tools run some in the page. For a folder without them, open the page with includeSnapshot: false and save first.",
       saved.includes(false) && `${saved.filter((ok) => !ok).length} of ${sessions.length} frames and workers gave no answer, or not all: ${failed.message}`,
     ].filter(Boolean);
     return { content: [{ type: "text", text: JSON.stringify({ folder, files: index.length, kinds, bytes: index.reduce((sum, r) => sum + r.bytes, 0), ...(notes.length && { note: notes.join(" ") }) }) }] };

@@ -35,8 +35,16 @@ const ADS = (other) => `<!doctype html><title>ads</title><body><script>let n = 0
 const f = document.createElement("iframe"); f.src = "${other}/ad?" + n++; document.body.append(f); if (n % 6) setTimeout(() => f.remove(), n % 6 * 25); }, 60);</script>`;
 const AD = "<script>function ad() { for (let i = 0; i < 50; i++) screen.width; return navigator.platform; } ad();</script>";
 
-// makes code nearly without a break, which Brave tells the Debugger of piece by piece
-const FLOOD = "<!doctype html><title>flood</title><script>navigator.webdriver; setInterval(() => { const end = performance.now() + 40; while (performance.now() < end) new Function('return 1')(); }, 50);</script>";
+// make code nearly without a break, which Brave tells the Debugger of piece by piece; the rest calls what is watched in it, or goes on in ever new workers
+const LOOP = (code) => `setInterval(() => { const end = performance.now() + 40; while (performance.now() < end) new Function(${code})(); }, 50);`;
+const flood = (script) => `<!doctype html><title>flood</title><script>navigator.webdriver; window.kept = () => 1; ${script}</script>`; // what is kept keeps the script in memory
+const FLOODS = {
+  "/flood": flood(LOOP("'return 1'")),
+  "/flood-workers": flood("for (let i = 0; i < 4; i++) new Worker('/flood.js');"),
+  "/flood-new-workers": flood("setInterval(() => new Worker('/burst.js'), 200);"),
+  "/flood-calls": flood(`let i = 0; ${LOOP("'screen.width; innerWidth; //' + i++")}`),
+};
+const WORKERS = { "/worker.js": "onmessage = () => {};", "/flood.js": LOOP("'return 1'"), "/burst.js": "for (let i = 0; i < 19000; i++) new Function('return 1')(); close();" };
 
 test.describe("stealth_apply through the broker", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
@@ -79,8 +87,8 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       const { pathname } = new URL(req.url, "http://x");
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/app.js") return send("text/javascript", "const header = 'x-shop-signature';");
-      if (pathname === "/worker.js") return send("text/javascript", "onmessage = () => {};");
-      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD, "/flood": FLOOD };
+      if (WORKERS[pathname]) return send("text/javascript", WORKERS[pathname]);
+      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD, ...FLOODS };
       if (pages[pathname]) return send("text/html", pages[pathname]);
       if (pathname.startsWith("/api/")) return send("application/json", "{\"stock\":3}");
       return send("text/html", PAGE);
@@ -197,7 +205,8 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     await stealthed.call("tabs_close", { tabId });
   });
 
-  test("fingerprint_log: a page that makes code without end is recorded no more, so that it doesn't hold up the other sessions", async () => {
+  /** Runs `use` while another session calls all the time, none of whose calls may take long. */
+  async function besideOthers(t, use) {
     let slowest = 0;
     let done = false;
     const calls = (async () => {
@@ -209,19 +218,48 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       }
     })();
     try {
-      const { tabId } = await stealthed.call("fingerprint_log", { action: "start" });
-      await stealthed.call("navigation_go-to", { tabId, url: `${base}/flood`, includeSnapshot: false });
-      await until(async () => !(await stealthed.call("fingerprint_log", { tabId })).recording, 10_000, "the recording to end");
-      const { pages, note } = await stealthed.call("fingerprint_log", { tabId });
-      assert.deepStrictEqual(pages.at(-1).scripts[0].checks, { "Navigator.webdriver": 1 });
-      assert.match(note, /20,000/);
-      await stealthed.call("tabs_close", { tabId });
+      await use();
     } finally {
       done = true;
       await calls;
     }
+    t.diagnostic(`the slowest call took ${slowest} ms`);
     assert.ok(slowest < 5000, `${slowest} ms`);
-  });
+  }
+  const open = (tabId, page) => stealthed.call("navigation_go-to", { tabId, url: `${base}${page}`, includeSnapshot: false });
+  const searchAndSave = async (tabId, page) => {
+    const calls = [...Array(3).fill(["script_search", { query: "window.kept" }]), ["scripts_save", { outputDir: path.join(home, tabId) }]];
+    for (const [tool, args] of calls) {
+      const [answer] = (await stealthed.raw(tool, { tabId, ...args })).content;
+      if (page.includes("workers")) assert.match(answer.text, /"(total|files)":[1-9]/); // the page itself makes none
+      else assert.match(answer.text, /too many scripts|"(total|files)":/); // Brave doesn't always tell of all scripts of such a page
+    }
+  };
+
+  for (const [page, tabs] of [["/flood", 1], ["/flood", 3], ["/flood-workers", 1], ["/flood-new-workers", 1], ["/flood-calls", 1]]) {
+    test(`fingerprint_log: ${page} in ${tabs} tab(s), which makes code without end, is recorded no more, so that it doesn't hold up the other sessions`, (t) => besideOthers(t, async () => {
+      const ids = [];
+      for (let i = 0; i < tabs; i++) ids.push((await stealthed.call("fingerprint_log", { action: "start" })).tabId);
+      await Promise.all(ids.map(async (tabId) => {
+        await open(tabId, page);
+        await until(async () => !(await stealthed.call("fingerprint_log", { tabId })).recording, 20_000, "the recording to end");
+        const { pages, note } = await stealthed.call("fingerprint_log", { tabId });
+        assert.strictEqual(pages.at(-1).scripts.find((s) => !s.generated && !s.in).checks["Navigator.webdriver"], 1);
+        assert.match(note, /ended by itself/);
+        if (tabs === 1) await searchAndSave(tabId, page);
+        await stealthed.call("tabs_close", { tabId });
+      }));
+    }));
+  }
+
+  for (const page of ["/flood-workers", "/flood-calls"]) {
+    test(`script_search and scripts_save: ${page}, which makes code without end, doesn't hold up the other sessions either`, (t) => besideOthers(t, async () => {
+      const { tabId } = await stealthed.call("tabs_new");
+      await open(tabId, page);
+      await searchAndSave(tabId, page);
+      await stealthed.call("tabs_close", { tabId });
+    }));
+  }
 
   test("lighthouse_audit runs", async () => {
     const { categories } = await stealthed.call("lighthouse_audit", { url: `${base}/` });
