@@ -39,6 +39,7 @@ const SERIAL_FILES = [
   "emulate-device-proxy.test.js",
   "network-tools.test.js",
   "shim.test.js",
+  "site-report.test.js",
   "snapshot-refs.test.js",
   "upstream-contract.test.js",
   "window-pages.test.js",

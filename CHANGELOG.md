@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### What a site runs on
+
+- **New: `site_report`.** Tells from what the tab has loaded which bot protection, hosting, framework and outside services a site uses, each with its evidence and marked `sure` or `likely`, and lists the API routes it called with their ids collapsed. It sends the site nothing. Cookies, request headers, bodies and query parameters are given by name, without their values.
+
 ### What a click sent, and which code sent it
 
 - **New: `network_log`.** What the tab sent and received: each request with the function that started it and the names of the cookies sent, plus WebSocket and EventSource messages, also from cross-site iframes and workers. `since` gives only what one click caused, `text` finds where a value comes from, `id` shows one entry in full. It listens to events Playwright already receives and changes nothing in the page.

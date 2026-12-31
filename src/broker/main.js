@@ -145,7 +145,7 @@ const SERVER_INSTRUCTIONS = [
     "in a tab from tabs_new that you close after: the last width stays until its page is closed.",
   "`execute` batches steps in one call: `await callTool(name, input)` runs a tool and returns its output to the script; `page` is the Playwright page. " +
     "Return only what you need from the script.",
-  "To see what a click sent and which code sent it, pass the networkMarker from its result to network_log as `since`; script_search finds a string in the page's JavaScript.",
+  "To see what a click sent and which code sent it, pass the networkMarker from its result to network_log as `since`; script_search finds a string in the page's JavaScript; site_report tells what the site runs on and which API routes it called.",
   "Parallel subagents share this session's browser tab: each should call tabs_new, pass the returned tabId on every call, and call tabs_close when done.",
   "Debug / React / scenario / trace tools are hidden to save context. If a task clearly needs one, ask the user, then call the `toolsets` tool.",
 ].join("\n");
