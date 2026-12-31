@@ -62,6 +62,7 @@ const { pathToFileURL } = require("node:url");
 const { applyLocalConfigToEnv } = require("../local-config.js");
 const { redactCdpUrl } = require("./cdp-proxy.js");
 const { bindSnapshotRefs, withSnapshotRefs } = require("./snapshot-refs.js");
+const { networkRecorder, networkMarker } = require("../network-recorder.js");
 
 // Forced in code so a user's env can't turn telemetry, the
 // "open chrome://inspect in your real Chrome" fallback, or output schemas on.
@@ -187,6 +188,26 @@ function screenshotTheElement(ctx) {
   };
   if (ctx.page) patch(ctx.page); // the first page is open already
 }
+
+/** Records the tab's network traffic from its first request on, also on a page upstream re-creates (network_log reads it). */
+function recordNetwork(ctx) {
+  const record = (page) => {
+    try {
+      networkRecorder(page);
+    } catch (e) { // Playwright's internals differ: only network_log and script_search stop working
+      process.stderr.write(`[mcp-relay] network_log can't record this tab: ${e.message}\n`);
+    }
+  };
+  const attach = ctx._attachPageListeners;
+  ctx._attachPageListeners = function attachAndRecord(page) {
+    record(page);
+    return attach.call(this, page);
+  };
+  record(ctx.page); // the first page is open already
+}
+
+// Their result carries `networkMarker`: network_log's `since` for what the call caused.
+const MARKED_TOOLS = /^(interaction_.+|execute)$/;
 
 /**
  * The tool as execute's and scenario-run's `callTool` reaches it. Upstream's
@@ -473,6 +494,7 @@ async function doLoad(cdpUrl, env, nestedArgs) {
     trackInFlightRequests(ctx);
     screenshotTheElement(ctx);
     bindSnapshotRefs(ctx);
+    recordNetwork(ctx);
     const b = ctx.browserContext.browser();
     if (b) knownBrowser = b;
     return ctx;
@@ -495,7 +517,9 @@ async function doLoad(cdpUrl, env, nestedArgs) {
     const upstreamArgs = { ...args };
     delete upstreamArgs.tabId; // the broker's routing key, not an upstream argument
     if (SESSIONLESS_TOOLS.includes(tool.name())) return tool.handle(ctx, upstreamArgs);
-    return executor.executeTool(ctx, tool, upstreamArgs);
+    if (!MARKED_TOOLS.test(tool.name())) return executor.executeTool(ctx, tool, upstreamArgs);
+    const marker = networkMarker();
+    return { networkMarker: marker, ...await executor.executeTool(ctx, tool, upstreamArgs) }; // first: the end of a long result is cut
   };
 
   const version = JSON.parse(fs.readFileSync(path.join(pkg.pkgDir, "package.json"), "utf8")).version;
@@ -508,6 +532,7 @@ module.exports = {
   capResponseBodies,
   trackInFlightRequests,
   screenshotTheElement,
+  recordNetwork,
   nestedTool,
   KEPT_BODY_CHARS,
   READ_BUDGET_CHARS,

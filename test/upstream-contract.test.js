@@ -434,6 +434,18 @@ test("contract: upstream still looks a ref up by role, name and number; Playwrig
   assert.match(fs.readFileSync(path.join(lib, "server", "dom.js"), "utf8"), /return "error:notconnected";/);
 });
 
+test("contract: Playwright hands every session's network events to the page's network manager (network-recorder.js)", () => {
+  const lib = path.join(path.dirname(createRequire(path.join(UPSTREAM_PKG_DIR, "package.json")).resolve("playwright-core/package.json")), "lib");
+  const read = (f) => fs.readFileSync(path.join(lib, f), "utf8");
+  assert.match(read("inProcessFactory.js"), /clientConnection\.toImpl = /);
+  const manager = read("server/chromium/crNetworkManager.js");
+  assert.match(manager, /this\._sessions = [^;]*new Map\(\)/);
+  assert.match(manager, /async addSession\(session, /);
+  const page = read("server/chromium/crPage.js");
+  assert.match(page, /_networkManager\.addSession\(this\._client, /); // the page and iframes in their own process
+  assert.match(page, /_networkManager\.addSession\(session, /); // workers
+});
+
 test("nestedTool: the result keeps only the keys the tool declares, and the broker's arguments are applied", async () => {
   const seen = [];
   const tool = {
@@ -808,7 +820,8 @@ test.describe("loadUpstream (installed dist)", () => {
     }
 
     // The examples are only a guard if they hold every argument the texts name: `backticked`, camelCase, or written key:value.
-    const notArguments = new Set(["output", "refs", "page", "callTool", "execute", "toolsets", "tabId"]); // result fields, a script's globals, tools, the broker's own argument
+    const notArguments = new Set(["output", "refs", "page", "callTool", "execute", "toolsets", "tabId", "networkMarker", "since"]); // result fields, a script's globals, tools, the broker's own argument, network_log's
+    assert.ok(require("../src/own-tools/network-log.js").inputSchema.properties.since);
     const argsNamed = (text) => new Set([...text.matchAll(/`([A-Za-z]\w*)`|\b([a-z]{2,}(?:[A-Z][a-z0-9]+)+)\b|\b([a-z][A-Za-z]*):(?=[{\w])/g)]
       .map((m) => m[1] || m[2] || m[3]).filter((n) => !notArguments.has(n)));
     const deepKeys = (v) => (v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...deepKeys(x)]) : []);
