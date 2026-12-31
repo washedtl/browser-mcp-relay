@@ -814,7 +814,7 @@ If a Brave update ever makes this impossible, nobody goes on without stealth by 
 | Tester | Without `stealth_apply` | With `stealth_apply` |
 |---|---|---|
 | [Are you a bot?](https://deviceandbrowserinfo.com/are_you_a_bot) | Bot (sees the debugger) | Human |
-| [The same, with a login form to fill in](https://deviceandbrowserinfo.com/are_you_a_bot_interactions) | Bot (sees the debugger; suspicious behaviour) | Human |
+| [The same, with a login form to fill in](https://deviceandbrowserinfo.com/are_you_a_bot_interactions) | Bot (sees the debugger; suspicious behaviour) | Doesn't see the debugger. Calls the way the form is filled in human in about half the runs (6 of 11), suspicious in the others |
 | [Rebrowser bot detector](https://bot-detector.rebrowser.net/) | Sees the debugger and Playwright's names | Finds one thing: the browser isn't Google Chrome |
 
 Those are tests of the browser. A real site also weighs the points below.
