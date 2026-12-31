@@ -206,7 +206,7 @@ async function claimPipe(pipe) {
 // every tool argument (passwords, cookies) and could feed results to agents.
 // So the shim talks only to a broker that proves it knows this user's key:
 //
-//   shim   → {"bmr":"hello","v":1,"nonce":<hex>,"settings":<HMAC of settings>,"reconnect":bool}
+//   shim   → {"bmr":"hello","v":1,"nonce":<hex>,"settings":<HMAC of settings>,"reconnect":bool[,"stealth":bool]}
 //   broker → {"bmr":"hello","v":1,"mac":HMAC-SHA256(key, "broker:" + nonce)[,"warning":<text>]}
 //
 // before anything else is sent. The key lives in a user-private file under
@@ -341,9 +341,9 @@ function readLine(sock, timeoutMs = HELLO_TIMEOUT_MS, maxBytes = HELLO_MAX_BYTES
  * a wrong answer; ECONNRESET / ETIMEDOUT / EPROTO when there was none.
  * `fields(nonce)` adds fields to the hello (control.js: the control request).
  */
-async function clientHello(sock, key, { settings = null, reconnect = false, timeoutMs = HELLO_TIMEOUT_MS, fields = null } = {}) {
+async function clientHello(sock, key, { settings = null, reconnect = false, stealth, timeoutMs = HELLO_TIMEOUT_MS, fields = null } = {}) {
   const nonce = crypto.randomBytes(16).toString("hex");
-  sock.write(JSON.stringify({ ...(fields ? fields(nonce) : {}), bmr: "hello", v: 1, nonce, settings, reconnect }) + "\n");
+  sock.write(JSON.stringify({ ...(fields ? fields(nonce) : {}), bmr: "hello", v: 1, nonce, settings, reconnect, stealth }) + "\n");
   const { line, rest } = await readLine(sock, timeoutMs);
   let reply = null;
   try { reply = JSON.parse(line); } catch { /* not ours */ }

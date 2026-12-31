@@ -38,12 +38,14 @@ function fakeCtx(sessionKey) {
 function fakeUpstream() {
   const up = {
     calls: [],
+    options: [],
     created: [],
     active: 0,
     maxActive: 0,
     next: null, // optional (sessionKey) => Promise<ctx> for the next call only
-    async createContext(sessionKey) {
+    async createContext(sessionKey, options) {
       up.calls.push(sessionKey);
+      up.options.push(options);
       up.active++;
       up.maxActive = Math.max(up.maxActive, up.active);
       try {
@@ -503,6 +505,18 @@ test("anyOpenCtx: an open context of any connection, else null; creates nothing"
   assert.strictEqual(upstream.calls.length, 1);
 });
 
+test("a tab named rec… has a browser context of its own, also when it reopens after a reset; anyOpenCtx never hands it out", async () => {
+  const { upstream, registry } = setup();
+  await registry.getCtx("c1", "rec7");
+  assert.strictEqual(registry.anyOpenCtx(), null, "its cookies are its own");
+  registry.invalidateAll("x");
+  await registry.getCtx("c1", "rec7");
+  const main = await registry.getCtx("c1");
+  await registry.getCtx("c1", "t8");
+  assert.deepStrictEqual(upstream.options.map((o) => o.ownContext), [true, true, false, false]);
+  assert.strictEqual(registry.anyOpenCtx(), main);
+});
+
 test("constructor: needs upstream.createContext and supervisor.ensure", () => {
   assert.throws(() => new SessionRegistry({ supervisor: fakeSupervisor() }), /upstream/);
   assert.throws(() => new SessionRegistry({ upstream: fakeUpstream() }), /supervisor/);
@@ -625,4 +639,12 @@ test("W2E: no spurious resets during a first launch or a relaunch in flight", as
   assert.match(registry.takeResetNotice("c1", MAIN_TAB), /reset/);
   assert.match(registry.takeResetNotice("c2", MAIN_TAB), /reset/);
   assert.strictEqual(registry.takeResetNotice("c1", MAIN_TAB), null);
+});
+
+test("the notice for a recording's tab says that the recording and the logins are gone too", () => {
+  const { registry } = setup();
+  registry.noteReset("c1", "rec2", "it had no tool call for 20 min");
+  registry.noteReset("c1", "t2", "it had no tool call for 20 min");
+  assert.match(registry.takeResetNotice("c1", "rec2"), /recording and its logins are gone.*fingerprint_log.*start/);
+  assert.ok(!/recording/.test(registry.takeResetNotice("c1", "t2")));
 });

@@ -22,6 +22,7 @@
 // `process.platform` but can be overridden.
 
 const { spawnSync, execFile } = require("node:child_process");
+const os = require("node:os");
 
 /**
  * A probe child's env: this process's, minus BROWSER_CDP_ENDPOINT_URL. The
@@ -306,9 +307,20 @@ async function runProbeAsync(probe) {
   return probe(() => result);
 }
 
+/**
+ * For the broker and Brave's main process: what every tab of every session has
+ * to say goes through both, so a page that takes all of a small computer would
+ * keep all of them waiting, for a minute and more. On Windows the pages'
+ * processes stay at normal.
+ */
+function goFirst(pid) {
+  try { os.setPriority(pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* outside Windows that takes rights */ }
+}
+
 module.exports = {
   listProcessesByCommand,
   isPidAlive,
+  goFirst,
   getProcessStartTimes,
   runProbeAsync,
   // Exposed for unit tests of the parser.

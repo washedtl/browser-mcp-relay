@@ -44,6 +44,11 @@ class Stealth {
     await Promise.all(pages.map((page) => this.apply(connId, page)));
   }
 
+  /** What a session chose at a broker before this one: it has no tab open yet. */
+  remember(connId, on) {
+    this._chosen.set(connId, on);
+  }
+
   /** Bring one tab in line with its session's choice. Rejects when it can't: the tab must not be used without. */
   async apply(connId, page) {
     this.check(connId);

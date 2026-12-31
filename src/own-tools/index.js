@@ -56,6 +56,8 @@ const modules = [
   require("./capture-xhr.js"),
   require("./network-log.js"),
   require("./script-search.js"),
+  require("./scripts-save.js"),
+  require("./fingerprint-log.js"),
   require("./site-report.js"),
   require("./cookies-export.js"),
   require("./cookies-import.js"),

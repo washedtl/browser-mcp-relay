@@ -5,7 +5,7 @@ The slim README at the root of the repo is for getting up and running. This file
 ## Contents
 
 - [Tool catalog](#tool-catalog)
-  - [First-party tools (24)](#first-party-tools-24)
+  - [First-party tools (26)](#first-party-tools-26)
   - [Forwarded upstream tools (51)](#forwarded-upstream-tools-51)
   - [Results in broker mode](#results-in-broker-mode)
   - [Toolsets (hidden by default)](#toolsets)
@@ -35,11 +35,11 @@ The slim README at the root of the repo is for getting up and running. This file
 
 ## Tool catalog
 
-**75 tools total = 24 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
+**77 tools total = 26 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
 
 Both layers are merged into a single `tools/list` response, so to your MCP client they all just look like "tools the relay provides."
 
-### First-party tools (24)
+### First-party tools (26)
 
 #### 🔬 Performance & diagnostics
 
@@ -64,7 +64,7 @@ Both layers are merged into a single `tools/list` response, so to your MCP clien
 | `tabs_close` | Close one of your tabs | `tabId` | Tear down workflow tabs |
 | `browser_show` | Bring your window on-screen and to the front (restores a minimized window, moves an off-screen one into view) | `tabId` | Let the user log in or pass 2FA by hand |
 
-Tools that act on a page take an optional `tabId` (from `tabs_new`); without it they act on your main tab. Only `tabs_new` opens tabs: an unknown `tabId` is an error. Tabs belong to one MCP connection: another session's tabs are never listed, selected or closed, and `tabs_list` / `tabs_select` / `tabs_close` never open a tab or launch the browser. In legacy (per-session pool) mode only the relay's own tools take `tabId` (the `tabs_new` / `tabs_select` results say so); a forwarded upstream tool called with a `tabId` other than `"main"` returns an error (it would act on your main tab). Popups never become your main tab.
+Tools that act on a page take an optional `tabId` (from `tabs_new`); without it they act on your main tab. Only `tabs_new` and, for a recording, `fingerprint_log` open tabs: an unknown `tabId` is an error. Tabs belong to one MCP connection: another session's tabs are never listed, selected or closed, and `tabs_list` / `tabs_select` / `tabs_close` never open a tab or launch the browser. In legacy (per-session pool) mode only the relay's own tools take `tabId` (the `tabs_new` / `tabs_select` results say so); a forwarded upstream tool called with a `tabId` other than `"main"` returns an error (it would act on your main tab). Popups never become your main tab.
 
 #### 📤 Forms, dialogs, files
 
@@ -82,6 +82,8 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 | `network_log` | What the tab sent and received: requests with the function that started them, the names of the cookies sent, WebSocket and EventSource messages, from iframes and workers too ([more](#network_log-and-script_search)) | `since` (a click's `networkMarker`), `text`, `id` (one entry in full) | Which request did this button send, and from where in the code? |
 | `script_search` | Find a string in the JavaScript the tab has loaded: files, inline code, `eval`, iframes, workers | `query`, `regex`, `urlFilter` | Where is this request header built? |
 | `site_report` | What the site in the tab runs on, with the evidence for each finding: bot protection, hosting, framework, outside services, and the API routes it called ([more](#site_report)) | none | Which bot protection does this shop use, and which API gives the price? |
+| `fingerprint_log` | Record which script of a page checks what about the browser: navigator, screen, canvas, WebGL, audio, fonts and more; also in iframes, workers and generated code ([more](#fingerprint_log-and-scripts_save)) | `action: "start"\|"read"\|"stop"` | What does this bot protection look at? |
+| `scripts_save` | Save a page's JavaScript and WebAssembly to a folder, with an `index.json` that says which script made which ([more](#fingerprint_log-and-scripts_save)) | `outputDir` (a new or empty folder) | Read a minified script in your editor |
 
 ##### `network_log` and `script_search`
 
@@ -90,8 +92,42 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 - **Who sent it:** `from` is the call stack's first three functions, `id` gives up to 20. An `await` in between ends the stack: the callers before it are only known to a debugger, which `network_log` does not switch on.
 - **Cookies are listed by name.** The values of the `Cookie` and `Set-Cookie` headers are never recorded: `cookies_export` is the tool for those. A login the browser adds itself (HTTP Basic, a proxy's) is named but not shown, and one written in an address (`http://name:password@host/`) shows as `***`. Everything else is shown as it was sent, also an `Authorization` header the page set and a token in a URL or a body.
 - **Limits:** the last 1,000 requests and 1,000 messages of a tab (`incomplete` says when some of what you asked for is gone). URLs, header values and messages are cut at 4,096 characters. Of a request body `text` searches the first 16,384 characters (all of one that is a file or a Blob, which is read when you ask), and `id` shows 8,000; of the headers `id` shows 8,000 characters each way. `noResponseBody` and `noRequestBody` say why an entry comes without one: a redirect, still loading, not text, or gone with its page, iframe or worker. When a server asks for a login and the browser sends the request again with it, the headers are those of the first try. Event-stream messages are those of an `EventSource`; a stream the page reads with `fetch()` is one response that is "still loading" until it ends.
-- **Not in the list unless you ask with `types`:** images, fonts, styles, scripts, media, manifests and preflights. `leftOut` counts them. **Not covered:** service workers, shared workers, popups, and what a page sends at the moment it is left (`sendBeacon` or a `keepalive` fetch on `pagehide`): the browser reports none of it. In legacy mode recording starts with the first `network_log`, `script_search` or `site_report` call on the tab.
-- **`script_search` finds what is written out in a script that has loaded.** A name put together while the code runs, a script that loads later, or code that ran once and is gone from memory is not found. A match without a URL is `eval` code or a helper the relay itself runs in the page. A frame that is busy or behind a dialog is given up on after 15 seconds and counted in `notSearched`. A `regex` with `.*` can take very long on a minified file, and the page stands still while the browser looks: use a plain string, or `[^;]*`. `stopped` says when finding the places took too long and matches may be missing. The browser's debugger is on only while it searches, and `debugger` statements don't stop the page.
+- **Not in the list unless you ask with `types`:** images, fonts, styles, scripts, media, manifests and preflights. `leftOut` counts them. **Not covered:** service workers, shared workers, popups, and what a page sends at the moment it is left (`sendBeacon` or a `keepalive` fetch on `pagehide`): the browser reports none of it. In legacy mode recording starts with the first call of one of the tools in this table on the tab, `capture_xhr` aside.
+- **`script_search` finds what is written out in a script that has loaded.** A name put together while the code runs, a script that loads later, or code that ran once and is gone from memory is not found. A match without a URL is generated code (`eval`) or a helper the relay itself runs in the page. A frame that is busy or behind a dialog is given up on after 15 seconds and counted in `notSearched`. A `regex` with `.*` can take very long on a minified file, and the page stands still while the browser looks: use a plain string, or `[^;]*`. `stopped` says when finding the places took too long and matches may be missing. The browser's debugger is on only while it searches (or while `fingerprint_log` records), and `debugger` statements don't stop the page. `urlFilter` looks at the address a script was loaded from, not at a name it gives itself; only generated code, which has no address, goes by such a name. While `fingerprint_log` records, code that has run and is gone from the page is searched too, and what Brave's ad blocker runs is not.
+
+##### `fingerprint_log` and `scripts_save`
+
+Call `fingerprint_log` with `action: "start"`. It opens a new tab and returns its `tabId`: pass that on every call, open the page there, use it, then call `fingerprint_log` again to read. A shortened answer, for a [public bot test](https://deviceandbrowserinfo.com/are_you_a_bot):
+
+```jsonc
+{
+  "recording": true,
+  "pages": [{
+    "url": "https://deviceandbrowserinfo.com/are_you_a_bot",
+    "scripts": [
+      { "script": "https://fingerprint-scan.com/v1/fp.js", "generated": 1,
+        "checks": { "Navigator.plugins": 3, "WebGLRenderingContext.getParameter()": 30, … } }, …
+    ]
+  }]
+}
+```
+
+- **What it watches** is a list of the features that tell one browser, computer or automation tool from another: [`src/fingerprint-reads.js`](../src/fingerprint-reads.js). A check that isn't on the list is not seen. A property shows as `Navigator.webdriver`, a function call with `()`, each with how often it was read or called.
+- **Which script:** the file, or the page itself for a script written in it (`(inline)`). With `generated`, the checks were done by code which that script made while it ran (`eval`, `new Function`, a script tag it filled), and the number says how many different scripts of that kind did them; code made by generated code counts for the file it all began with. `in` says `iframe` or `worker`. When the page and an iframe of the same site load the same file, the checks of both are listed as the page's. Scripts with the same code, or that give themselves the same name (`sourceURL`), can be listed as the first of them. `(unknown: …)` is code of unknown origin, which includes what the relay's own tools run in the page, and everything on a page that locks JavaScript's `Error`. What Brave's ad blocker and most extensions run is left out.
+- **The new tab is not logged in.** It has a browser context of its own, like a private window: no cookies or logins, and `cookies_export` and `cookies_import` don't reach it. For a page behind a login, log in there. The reason: Brave runs the pages and iframes of one site in one process, also those of different tabs, and watching them in one tab would slow down all of them, lose messages and could crash them. Tabs with different contexts never share a process, so your other tabs, and those of other sessions, don't notice. Close the tab with `tabs_close` when you are done.
+- **In legacy mode** the browser belongs to your session alone, and the tab you call it in is recorded: open a page, start, and reload it (the first page you go to opens in a new tab). What was open at the start is left alone; only iframes of other sites and workers it adds later are recorded. Close other tabs of the same site first.
+- **It keeps the last five pages** of the tab; pages where nothing was checked are left out. `start` in a tab that is recorded already begins from nothing. The log goes with the tab: after 20 minutes without a tool call, or when Brave restarts, it is gone, so read it before a long pause.
+- **How it works:** the browser's debugger watches each function on the list and has the call written down in a note inside the page, without stopping it. The functions are not changed, a page can't list or guess the note's name, and one that has replaced all of JavaScript's own functions sees none of them used. The site's own `debugger` statements do nothing, as in a browser without developer tools. With stealth on, the same page reads the same values as in an ordinary Brave (`test/stealth.test.js`), except those that Brave makes up (the number of processor cores, what a canvas gives and the like), which differ between a recording tab and your other tabs; and the test above says "human" while it is recorded. **What a page could still notice is time and room:** each page, and the first iframe of each other site, waits about 0.2 seconds before its first script, and twenty iframes that load at once are ready after two to three seconds instead of 0.2; a watched call takes some hundredths of a millisecond instead of next to nothing, and some tenths in an iframe when the page has twenty of that site, or about one when many of them make such calls at once; calls in popups the page opens get slower too; and a function that calls itself until JavaScript gives up gets less far when it makes a watched call each time. So it is off until you start it, and `stop` ends it.
+- **A function called more than 10,000 times** on a page is left alone from then on, as noting every call would hold up the page and the relay; one long loop can get to 15,000. `stoppedWatching` names it; later calls of it, also by other scripts, are not in the log. `Location.toString()` and, in a worker, `Date.getYear()` can be named too: the recorder uses them itself, and without them it misses checks through an iframe that the page makes and removes at once. After each 5,000 calls in one go (all functions together) the page is stopped for a moment, and a message (`postMessage`) that arrives just then can be lost.
+- **Code or checks without end stop the recording:** over 20,000 scripts on one page with its iframes and workers, or over 50,000 watched calls in ten seconds. Brave telling of each of them would hold up the relay for every session, and a page that does it in one loop without a pause still can, for a few seconds, as can several recorded tabs at once, for some ten seconds on a small computer. `note` says so, and what was seen until then stays in the log. The relay lets go of the page's workers then: `script_search`, `scripts_save` and `network_log` leave them out until you open the page again. For the same reason, in broker mode, `script_search` and `scripts_save` skip a page, iframe or worker with over 50,000 scripts, and say so; on a busy computer they can run out of time well below that. While they go through a page with several such workers, the other sessions can wait a few seconds too, on a small or busy computer.
+- **After a page with a lot in memory** Brave can need seconds to get ready, and so it can when dozens of iframes load at once. The page or iframe then starts after about three, and the rest of the list is watched soon after. `watchedLate` names that rest: checks of it by the first scripts are missed. A new recording tab helps (`start` without a `tabId`).
+- **Iframes that load while another one waits:** Brave leaves an iframe empty that begins to load during the wait of another one of its site. The recorder looks for such iframes and gets them going some tenths of a second later. It can't when you call `stop` just then: reload the page if part of it stays empty. When an iframe goes on to another address during its wait, the other iframes of its site wait as well until that address answers.
+- **Iframes that a page removes** or sends on: one that is gone again within the first tenths of a second may never get to run its script, because of the wait before it, or run it without being in the log. When the page removes the iframe of a site that came first, checks by the other iframes of that site can be missing for about a second, until they are watched on their own.
+- **`scripts_save`** writes one file for each script (`012-app.js`, `013-app-inline.js`, `014-generated.js`, `015-wasm.wasm`), numbered in the order they loaded (each worker and each iframe of another site has its own run of numbers), and `index.json` with the `url`, `kind`, `in`, `madeBy` (the file whose code made it) and `bytes` of each. The same script a second time in the same place is one file with a count (`copies`); one that the page and an iframe both use is saved for each. For WebAssembly, Brave tells what made it only with `new WebAssembly.Module`; which script loads modules another way is in the `fingerprint_log`, under `WebAssembly.instantiate()` and the like. A script with a `blob:` or `data:` address counts as a file, without `madeBy`. It writes into a new or empty folder only.
+- **Record for a full set.** Without `fingerprint_log` the browser has dropped some of the code that ran once, and doesn't say what made which; `note` says so, and a few small scripts of Brave's ad blocker can be among the `generated` ones. While recording it keeps such code, up to 100 MB for the page, and as much for each worker and each iframe of another site. When a worker or an iframe of another site ends, its code goes with it, and `note` says how many did: save while they run.
+- **The relay's own scripts** are among the `generated` ones too, with no `madeBy` or one that names another of them: snapshots, `execute` and the tools that read the page run some in it. So is code that a page gives to `setTimeout` as a string. For a clean folder without the relay's, open the page with `includeSnapshot: false` and save before you use other tools.
+- **Not covered:** service workers, shared workers and popups; what a page checks while you leave it (`pagehide`); what it checks in its first second before it has any script element (`onload` and `onerror` attributes are seen, except in a document that is no more than its root element), or in a shadow root that is part of its HTML; an SVG or XHTML iframe that loads while another iframe of its site waits; and calls the browser makes for a page, such as of a getter it was given as a callback. `iframesNotWatched` counts iframes that were not recorded from their start: sandboxed ones with their code in `srcdoc`, which run before a debugger can be there, and those of other sites that were open already. `notWatched` means that Brave refused to watch anything, and why. While recording, don't use the `debug` toolset in the same tab: the recorder would let the page go on where you want it to stop.
+- **What you do with it** is your responsibility: look at your own sites, or at sites you may examine.
 
 ##### `site_report`
 
@@ -107,7 +143,7 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 
 | Tool | Purpose | Notable arg | Example use case |
 |---|---|---|---|
-| `cookies_export` | Export cookies as JSON (one jar, shared by every tab and session). Cookies the [cookie bridge](#cookie-bridge) copied from Chrome come back with value `"[bridge-managed]"` (`execute` can still read non-HttpOnly values: it isn't a sandbox) | `urls`, `domains`, `names` (filters), `outputPath` (keeps values out of the transcript) | Save an authed session for later |
+| `cookies_export` | Export cookies as JSON (one jar, shared by every tab and session; a tab that `fingerprint_log` opened has its own, which is not in it). Cookies the [cookie bridge](#cookie-bridge) copied from Chrome come back with value `"[bridge-managed]"` (`execute` can still read non-HttpOnly values: it isn't a sandbox) | `urls`, `domains`, `names` (filters), `outputPath` (keeps values out of the transcript) | Save an authed session for later |
 | `cookies_import` | Import cookies into the shared jar (skips `"[bridge-managed]"` placeholders) | `cookies` or `inputPath` (a file from `cookies_export`) | Restore an authed session |
 | `stealth_apply` | Pages can't notice the debugger, and clicks, typing and scrolling happen at a person's pace: in all your tabs, never another session's. Broker mode; see [Stealth model](#stealth-model) | `off` | Open a site that blocks automated browsers |
 
@@ -265,7 +301,7 @@ What the broker changes in a forwarded tool's result before your MCP client gets
 
   The limit counts characters, not tokens, and applies to each text part of a result on its own (a forwarded tool normally returns one). Text that takes more tokens per character (Chinese, Japanese, Korean) can still pass your client's own limit, so ask for less with the arguments above.
 
-  First-party tools are not cut. `capture_xhr`, `cookies_export`, `extract_structured` and `storage_get-local` have size limits of their own.
+  First-party tools are not cut. `capture_xhr`, `cookies_export`, `extract_structured` and `storage_get-local` have size limits of their own, and `fingerprint_log` shows about 30,000 characters, the newest page first (`notShown` counts the scripts left out).
 - **Snapshots come without the `refs` map.** The map listed each ref again with its role, name and selector. Every ref is in the snapshot text as `[ref=eN]`: pass one as the `selector` of an `interaction_*` tool or of `content_take-screenshot`, `"e12"` or `"@e12"` (any other tool's `selector` is CSS). The two tool descriptions that promised the map are reworded to match. A script inside `execute` still gets the map from `callTool`, and it is in the result if the script returns that output whole.
 - **A ref acts on the element the snapshot showed, or the call is refused.** Upstream looks a ref up again by role, name and position each time it is used, so after a row was removed, the ref of its neighbour's "Delete" button clicked the row below. A ref from a snapshot of one section, from a `maxDepth` snapshot or to a field without a name could reach another element on a page that had not changed at all. Here a ref holds its element, and works while that is in the page with the same role and name. An element that is hidden, or without its name for a moment (a button that shows a spinner), is waited for, up to the tool's time limit. Otherwise the call fails at once and says why, and so does any ref from before the page loaded another document. Take a new snapshot then.
   - Refs are numbered from `e1` again in every snapshot, so only the latest one's count. Taken at the same time on one tab, that is the one that ends last. `annotateContent`, `annotateCursorInteractive` and a navigation tool's annotated screenshot take a snapshot too. A plain annotated screenshot does so only when there are no refs yet; when all of them are gone from the page, it is refused. An element that goes away while the picture is taken gets no label.
@@ -415,7 +451,7 @@ Claude session N ── stdio ──▶ shim ───────────�
       ┌────────────── broker (node src/broker/main.js, detached, de-elevated) ──────────────┐
       │ one MCP server per connection (cached catalog, toolsets, elicitation per session)   │
       │ SessionRegistry: (connection, tabId) → upstream session context = one window        │
-      │ browser-devtools-mcp IN-PROCESS (loaded on the first tools/call) + the 24 own-tools │
+      │ browser-devtools-mcp IN-PROCESS (loaded on the first tools/call) + the 26 own-tools │
       │ BraveSupervisor: launch, PID, crash → relaunch, graceful close                      │
       │ CdpProxy: CDP for upstream + own-tools, ws://127.0.0.1:<port>/<secret>/…            │
       │ control channel (broker:status / broker:stop) · the one relay Inspector (optional)  │
@@ -461,13 +497,13 @@ Claude session N ── stdio ──▶ shim ───────────�
                                             │ CDP (Playwright connectOverCDP)
                                             │
                                        relay's own-tools
-                                       (this repo, 24 tools)
+                                       (this repo, 26 tools)
 ```
 
 **How it works:**
 
 - 📥 The relay receives MCP messages on stdin from your client.
-- 📋 `tools/list` → serves the upstream catalog from a disk cache (`<repo>/.cache/upstream-catalog.json`, or a per-user cache dir if the repo is read-only) merged with the 24 own-tool definitions, minus hidden [toolsets](#toolsets). No Brave and no long-lived upstream child: the cache is rebuilt by a short-lived upstream spawn only when the upstream build, the bundle patch, or a catalog-shaping upstream env var changes. Upstream `outputSchema`s (~62K chars) are not sent.
+- 📋 `tools/list` → serves the upstream catalog from a disk cache (`<repo>/.cache/upstream-catalog.json`, or a per-user cache dir if the repo is read-only) merged with the 26 own-tool definitions, minus hidden [toolsets](#toolsets). No Brave and no long-lived upstream child: the cache is rebuilt by a short-lived upstream spawn only when the upstream build, the bundle patch, or a catalog-shaping upstream env var changes. Upstream `outputSchema`s (~62K chars) are not sent.
 - ⚙️ `tools/call` → either forwards to the upstream child (for the 51 forwarded tools) or runs an own-tool handler directly.
 - 🔌 Both paths attach to the same Brave instance: the upstream uses `BROWSER_CDP_CONNECT_URL`, own-tools use Playwright's `chromium.connectOverCDP` against the same port.
 - 🪶 One Brave per relay process. Brave is launched **lazily on the first `tools/call`**, not at startup.
@@ -556,8 +592,8 @@ Set `BROWSER_RELAY_POOL_DIR` to an absolute path of a Brave user-data-dir to cla
 
 ### Sessions, windows, tabs
 
-- One MCP connection is one Claude session, and its subagents share it. The session's `main` tab is opened on its first page tool. `tabs_new` opens more, each in its own window, and returns a `tabId` that every page tool accepts. Only `tabs_new` creates tabs: an unknown `tabId` is an error.
-- `tabs_list`, `tabs_select` and `tabs_close` see only the calling session's tabs. Cookies (`cookies_*`) are shared by design: there is one profile.
+- One MCP connection is one Claude session, and its subagents share it. The session's `main` tab is opened on its first page tool. `tabs_new` opens more, each in its own window, and returns a `tabId` that every page tool accepts. Only `tabs_new` and, for a recording, `fingerprint_log` create tabs: an unknown `tabId` is an error.
+- `tabs_list`, `tabs_select` and `tabs_close` see only the calling session's tabs. Cookies (`cookies_*`) are shared by design: there is one profile. Only a tab that `fingerprint_log` opened has cookies of its own, which `cookies_*` don't reach.
 - A session's tabs close when it disconnects, and a tab with no tool call for 20 min closes on its own, even while its session stays open (see the table below).
 - Brave does not reopen the windows of its last run: the broker removes the saved session (`Default/Sessions`) before each launch. Before, Brave brought them back as soon as a session's first window opened, and no session owned them, so nothing closed them.
 
@@ -789,7 +825,7 @@ What a website can tell about the relay's Brave, and what the relay does about i
 | **Quiet tabs:** a page can't notice the attached debugger | After `stealth_apply`, or all with `BROWSER_RELAY_STEALTH=true` | Broker |
 | **Human input:** clicks, typing and scrolling at a person's pace | The same tabs | Broker |
 
-**How to use it.** Call `stealth_apply` before opening the site. It covers the session's open tabs, the tabs it opens later and the popups they open from then on, never another session's tabs. A page that was already open needs a reload: it may have noticed the debugger while it loaded. `stealth_apply` with `off: true` ends it. To have it on for every session from the start, set `BROWSER_RELAY_STEALTH=true` in the MCP server's `env` or in `local-config.json`, then run `npm run broker:stop`; a session can still turn it off for itself. Legacy mode has no proxy between Playwright and Brave, so there `stealth_apply` returns an error that says so.
+**How to use it.** Call `stealth_apply` before opening the site. It covers the session's open tabs, the tabs it opens later and the popups they open from then on, never another session's tabs, and stays on for the session when Brave or the broker restarts. A page that was already open needs a reload: it may have noticed the debugger while it loaded. `stealth_apply` with `off: true` ends it. To have it on for every session from the start, set `BROWSER_RELAY_STEALTH=true` in the MCP server's `env` or in `local-config.json`, then run `npm run broker:stop`; a session can still turn it off for itself. Legacy mode has no proxy between Playwright and Brave, so there `stealth_apply` returns an error that says so.
 
 Two kinds of tab `stealth_apply` does not reach: the one `lighthouse_audit` opens for itself, and one that a script in `execute` opens with `page.context().newPage()` (use `tabs_new`). `BROWSER_RELAY_STEALTH=true` covers those too.
 
@@ -807,7 +843,7 @@ If a Brave update ever makes this impossible, nobody goes on without stealth by 
 
 **Human input.** Playwright's clicks are real input (`isTrusted` is `true`), but no hand moves like that: the pointer jumps to the middle of the button, holds it for less than a millisecond, and a field gets its whole text in one event. In a stealthed tab the pointer takes a curved path, the button and the keys are held for a moment, text of up to 80 characters is typed key by key with matching key codes (longer or multi-line text arrives in one go, like a paste), and `interaction_scroll` turns the mouse wheel.
 
-`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible. GitHub runs it with the newest Brave every week (`.github/workflows/stealth.yml`).
+`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible. GitHub runs it with the newest Brave every week (`.github/workflows/stealth.yml`). To see what a site checks for, use [`fingerprint_log`](#fingerprint_log-and-scripts_save).
 
 **Checked against public testers** (2026-12-31, Brave 157, a new profile, through the whole broker):
 
@@ -894,7 +930,7 @@ With `BROWSER_RELAY_INSPECTOR_PORT` set, the **broker** hosts the one Inspector.
 |---|---|
 | **Pool overview** (`/`) — slot grid (claimed / idle / orphan), cookie-source freshness card, vault summary. Orphan slots get a **Reap** button that clears the stale lock + kills any leftover Brave processes holding that user-data-dir. | ![Pool overview](./screenshots/01-pool-overview.png) |
 | **Slot detail** (`/slot/N`) — per-slot live activity feed (request → response cards, last 100), click any event to see request JSON + response + timing in the Detail card. Empty in standalone mode; live in in-process mode. | ![Slot detail](./screenshots/02-slot-detail.png) |
-| **Tools catalog** (`/tools`) — all 75 tools (24 first-party + 51 forwarded), filter + per-tool detail | ![Tools catalog](./screenshots/03-tools-catalog.png) |
+| **Tools catalog** (`/tools`) — all 77 tools (26 first-party + 51 forwarded), filter + per-tool detail | ![Tools catalog](./screenshots/03-tools-catalog.png) |
 | **Activity history** (`/activity`) — cross-slot ring buffer of the last ~200 MCP tool calls, with filter pills (All / Requests / Responses / Errors) and time-range picker (5m / 1h / 24h). Empty in standalone mode. | ![Activity history](./screenshots/04-activity-history.png) |
 | **Settings** (`/settings`) — resolved config, env-var booleans, paste-ready `local-config.json` snippet | ![Settings](./screenshots/06-settings.png) |
 
@@ -1102,7 +1138,7 @@ Then `Get-Content <absolute-path>/relay-stderr.log -Tail 50 -Wait` to follow it 
 
 ### Broker mode: known risks
 
-- **Shared blast radius.** One broker serves every session. A hung tool, a leak or a crash in it affects all sessions at once, where a legacy relay affected one. Mitigations: per-call timeouts on the data-out tools, `uncaughtException` is logged and the broker keeps serving, a watchdog for a blocked event loop, a recycle on high idle memory, and the next call reconnects within seconds.
+- **Shared blast radius.** One broker serves every session. A hung tool, a leak or a crash in it affects all sessions at once, where a legacy relay affected one. Mitigations: per-call timeouts on the data-out tools, a process priority one step above normal for it and for Brave's main process, not for the pages (so that a page that takes all of the computer leaves them some of it), `uncaughtException` is logged and the broker keeps serving, a watchdog for a blocked event loop, a recycle on high idle memory, and the next call reconnects within seconds.
 - **`execute` runs in-process.** Upstream's `execute` (and `scenario-run`) evaluate agent-written JavaScript inside the broker process, shared by every session. A runaway script blocks all of them until the watchdog stops it (20 s), or restarts the broker if it can't.
 - **Pipe access is browser access.** Any process of yours that can open the pipe drives the logged-in Brave. `broker.key` only stops a fake broker from impersonating the real one; it does not keep any client out. That is why the broker de-elevates; when it can't, it says so in the log and in every session.
 - **CDP port: broker mode: none; legacy: unauthenticated port.** In broker mode Brave has no DevTools port (`--remote-debugging-pipe`), and CDP is served only behind the broker's secret URL (see *Idle, crashes, restarts*). A process that can read the broker's memory can find the secret, but a process running as you can likely read the profile on disk anyway (not measured). Legacy mode keeps an unauthenticated port: while its Brave is up, any local process can connect to the fixed `9333 + slot - 1` port (127.0.0.1 only), drive the logged-in Brave and read its cookies.

@@ -1,5 +1,6 @@
 // tabs_new — open a new tab, optionally navigating to a URL, and return its
-// tabId. The only tool that creates tabs (an unknown tabId is an error).
+// tabId. The only tool that creates tabs (an unknown tabId is an error), apart
+// from fingerprint_log, for the page it records.
 //
 // W2D (2026-11-03): the tab comes from ctx.registry, so it is a session tab
 // like main: in broker mode its own window, used by upstream's tools as well
@@ -12,14 +13,9 @@
 // accepted for SPA-heavy sites.
 
 const { errorResult } = require("./_tool-args.js");
-const { legacyNote } = require("./_tabs.js");
+const { legacyNote, newTabId } = require("./_tabs.js");
 
 const WAIT_UNTIL = ["load", "domcontentloaded", "networkidle", "commit"];
-
-// tabIds are unique per process (one broker, or one legacy relay), and start
-// at a random number: after a broker restart a counter from 0 handed a
-// subagent's old tabId to its sibling's new tab.
-let lastTabNumber = require("node:crypto").randomInt(1000, 1_000_000);
 
 module.exports = {
   name: "tabs_new",
@@ -63,7 +59,7 @@ module.exports = {
       return errorResult(`tabs_new: timeoutMs must be a number in [100, 300000] (got ${JSON.stringify(_args.timeoutMs)})`);
     }
     if (stealth) stealth.check(connId);
-    const tabId = `t${++lastTabNumber}`;
+    const tabId = newTabId();
     const { page } = await registry.getCtx(connId, tabId);
 
     let navError = null;

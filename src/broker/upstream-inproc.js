@@ -195,7 +195,7 @@ function recordNetwork(ctx) {
   const record = (page) => {
     try {
       networkRecorder(page);
-    } catch (e) { // Playwright's internals differ: only network_log, script_search and site_report stop working
+    } catch (e) { // Playwright's internals differ: only network_log, site_report and the script tools stop working
       process.stderr.write(`[mcp-relay] network_log can't record this tab: ${e.message}\n`);
     }
   };

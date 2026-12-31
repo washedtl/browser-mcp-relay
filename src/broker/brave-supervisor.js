@@ -327,6 +327,7 @@ class BraveSupervisor extends EventEmitter {
 
   _spawnBrave(exe, args) {
     const child = this._spawn(exe, args, { stdio: [...STDIO], env: braveEnv(process.env) });
+    require("../process-shim.js").goFirst(child.pid);
     const proc = {
       child, pid: child.pid, pipe: null,
       up: false, down: false, closing: false, killed: false, exited: false, exitCode: null, spawnError: null, reaping: null, heartbeat: null,

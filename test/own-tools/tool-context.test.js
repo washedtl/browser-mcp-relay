@@ -39,6 +39,10 @@ test("routed tool: an unknown tabId (or another connection's) is an error and op
   assert.deepStrictEqual(await keys(registry), []);
 });
 
+test("routed tool: a recording's tab that is gone is one to start again, not to open with tabs_new", async () => {
+  await assert.rejects(toolContext(fakeRegistry(), "c1", {}, { tabId: "rec9" }, EXTRAS), /unknown tabId "rec9".*restarted.*fingerprint_log/);
+});
+
 test("routed tool: a non-string / empty tabId is an error", async () => {
   for (const tabId of [5, "", { id: "t1" }]) {
     await assert.rejects(toolContext(fakeRegistry(), "c1", {}, { tabId }, EXTRAS), /tabId must be a non-empty string/);

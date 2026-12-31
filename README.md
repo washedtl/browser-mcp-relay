@@ -8,8 +8,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-1831%20passing-brightgreen.svg)](#)
-[![Tools](https://img.shields.io/badge/tools-75%20%2851%20forwarded%20%2B%2024%20own%29-blue.svg)](docs/REFERENCE.md#tool-catalog)
+[![Tests](https://img.shields.io/badge/tests-1929%20passing-brightgreen.svg)](#)
+[![Tools](https://img.shields.io/badge/tools-77%20%2851%20forwarded%20%2B%2026%20own%29-blue.svg)](docs/REFERENCE.md#tool-catalog)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational.svg)](docs/REFERENCE.md#platform-support)
 
 </div>
@@ -20,7 +20,7 @@
 
 `browser-mcp-relay` is an [MCP](https://modelcontextprotocol.io/) server that gives your AI agent (Claude Code, Cursor or any other MCP client) a real Brave browser on your own computer. The agent opens pages, clicks, types, reads what is there, watches the network traffic and measures performance. It works on pages a plain web fetch can't reach: the ones that need JavaScript, a login or a few clicks first.
 
-Your AI gets **75 commands** ("tools") for this. The relay runs on your machine: there is no account and no cloud browser, and the telemetry of the package it builds on is switched off.
+Your AI gets **77 commands** ("tools") for this. The relay runs on your machine: there is no account and no cloud browser, and the telemetry of the package it builds on is switched off.
 
 **Contents:** [Features](#features) · [What your AI can do with it](#what-your-ai-can-do-with-it) · [Example use cases](#example-use-cases) · [Quick start](#quick-start) · [Before you hand it your logins](#before-you-hand-it-your-logins) · [Inspector](#the-inspector) · [How it works](#how-it-works-in-30-seconds) · [Cookie bridge](#cookie-bridge-optional) · [Limitations](#limitations)
 
@@ -29,7 +29,7 @@ Your AI gets **75 commands** ("tools") for this. The relay runs on your machine:
 - **One browser for all your agents.** Every session shares one Brave, each in its own window, and parallel subagents get a tab each. A session costs about 23 MB plus its tabs, instead of a browser of its own. *(broker mode)*
 - **Logins stay.** The relay's Brave has a profile of its own, apart from the Brave you use every day, and keeps it, so you sign in once. For a login or a 2FA code your AI can bring the window to the front and let you do it, and the optional [cookie bridge](#cookie-bridge-optional) copies the logins of your everyday Chrome (Windows).
 - **It clicks what it saw.** The agent works from a snapshot of the page in which each element has a reference (`e12`). When that element is gone, the click is refused instead of landing on its neighbour. *(broker mode)*
-- **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, and `site_report` tells what the site runs on.
+- **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, `site_report` tells what the site runs on, and `fingerprint_log` records which scripts inspect your browser, and what they look at.
 - **Sites see an ordinary Brave.** No page is told that the browser is automated. For sites that look closer, your AI can turn on stealth: pages can't notice the debugger, and clicks, typing and scrolling take a person's time. [What it covers and what it doesn't](docs/REFERENCE.md#stealth-model). *(stealth: broker mode)*
 - **Results that fit your AI's context.** A result over 30,000 characters is cut and the full text saved to a file *(broker mode)*, and 22 specialist tools stay hidden until they are needed.
 - **It looks after itself.** A crashed Brave is started again by the next call. In broker mode idle tabs and windows close on their own.
@@ -47,6 +47,7 @@ Broker mode is the default on Windows. On macOS and Linux each session gets a br
 | 📑 **Work in several tabs** | One tab for each parallel subagent; show you the window for a manual login | `tabs_*`, `browser_show` |
 | 🌐 **Follow the traffic** | Requests, response bodies, WebSocket and EventSource messages, the code that sent a request | `network_log`, `capture_xhr`, `o11y_get-http-requests` |
 | 🧭 **Find out how a site works** | Bot protection, hosting, framework, services, API routes; any string in the loaded JavaScript | `site_report`, `script_search` |
+| 🕵️ **See how a site checks your browser** | Which script reads your screen, plugins, canvas, graphics card or fonts; all of a page's scripts as files, also the ones made on the fly | `fingerprint_log`, `scripts_save` |
 | 🔬 **Measure and debug** | Lighthouse scores, Web Vitals, console errors, heap snapshots | `lighthouse_audit`, `o11y_*`, `memory_take-heap-snapshot` |
 | 📱 **Test other conditions** | Phone viewport and user agent, slow network, blocked or mocked API answers | `emulate_device`, `interaction_resize-viewport`, `stub_*` |
 | 🔍 **Extract data** | CSS selectors in, JSON out, also from pages behind your login | `extract_structured` |
@@ -54,7 +55,7 @@ Broker mode is the default on Windows. On macOS and Linux each session gets a br
 | 🍪 **Manage sessions** | Export and import cookies, read and write `localStorage` | `cookies_*`, `storage_*` |
 | ⚡ **Do many steps at once** | One script that calls other tools and returns only what matters | `execute` |
 
-The full 75-tool catalog, with arguments and limits, is in [`docs/REFERENCE.md`](docs/REFERENCE.md#tool-catalog).
+The full 77-tool catalog, with arguments and limits, is in [`docs/REFERENCE.md`](docs/REFERENCE.md#tool-catalog).
 
 **22 specialist tools are hidden by default** to keep your AI's context lean: `debug` (JS debugger probes), `react` (component ↔ DOM lookup), `scenario` (saved multi-step scripts) and `trace` (OpenTelemetry trace ids). When a task would clearly benefit from one, your AI asks you first (clients with MCP elicitation also show you an approve/decline prompt), then turns it on with the `toolsets` tool. To keep a group on, set `BROWSER_RELAY_TOOLSETS=debug,react` (or `all`) in the relay's env or `local-config.json`. Details: [`docs/REFERENCE.md#toolsets`](docs/REFERENCE.md#toolsets).
 
@@ -75,6 +76,7 @@ You don't call the tools yourself. Ask in plain words, and your AI picks them.
 - *"Which request does this button send, and where in the code is it built?"*
 - *"What is this site built with, and which API gives it the search results?"*
 - *"The export only has 50 rows. Is there an API behind this table that I can use instead?"*
+- *"Which script on this page fingerprints my browser, and what does it look at?"* It records the page while it loads, and can save the scripts for a closer look.
 
 **Do a job that lives in a browser**
 
@@ -136,8 +138,8 @@ To re-verify anytime:
 ```bash
 npm run smoke
 # → [smoke] Brave: C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe
-# → ✓ Relay healthy. 75 tools available (≥60). [broker, 6.0s]
-# → ✓ Relay healthy. 75 tools available (≥60). [legacy, 2.6s]
+# → ✓ Relay healthy. 77 tools available (≥60). [broker, 6.0s]
+# → ✓ Relay healthy. 77 tools available (≥60). [legacy, 2.6s]
 ```
 
 The first run after `npm install` is slower (about 30-40 s per mode on a fresh clone), and so is the first connection from your client.
@@ -161,7 +163,7 @@ In broker mode, one Inspector shows every session, plus a **Broker** section wit
 | Page | What you see |
 |---|---|
 | **Pool overview** | Slot grid (claimed / idle / orphan), cookie freshness, vault summary |
-| **Tools catalog** | All 75 tools with filter + per-tool detail |
+| **Tools catalog** | All 77 tools with filter + per-tool detail |
 | **Slot detail** | Live request/response feed with timing, args, and full payloads |
 | **Activity history** | Cross-slot ring buffer of the last ~200 tool calls |
 | **Settings** | Resolved config + paste-ready `local-config.json` snippet |
@@ -175,7 +177,7 @@ For inspector details (in-process vs standalone modes, security defenses, screen
 ```
    Claude session 1 ──stdio──▶ shim ─┐
    Claude session 2 ──stdio──▶ shim ─┼─ named pipe ─▶ broker ──▶ ONE Brave, ONE profile
-   Claude session N ──stdio──▶ shim ─┘                (51 forwarded + 24 own tools, one window per session)
+   Claude session N ──stdio──▶ shim ─┘                (51 forwarded + 26 own tools, one window per session)
 ```
 
 **Broker mode is the default on Windows.** In 5 lines:
@@ -194,7 +196,7 @@ For inspector details (in-process vs standalone modes, security defenses, screen
 - The log is `%LOCALAPPDATA%\browser-mcp-relay\broker\broker.log`.
 - **Fallback:** set `BROWSER_RELAY_MODE=legacy` (in the MCP server's `env`, or in `local-config.json`) to get the old one-relay-and-one-Brave-per-session model back. On macOS and Linux, legacy stays the default: the broker's unix-socket code ships but is untested.
 
-The relay merges **51 upstream tools** from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) with **24 of its own** into a single 75-tool MCP. Your AI doesn't know or care where each tool comes from — to it, it's just one MCP server.
+The relay merges **51 upstream tools** from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) with **26 of its own** into a single 77-tool MCP. Your AI doesn't know or care where each tool comes from — to it, it's just one MCP server.
 
 For the full architecture deep-dive, configuration env vars, modes, optional features (proxy whitelist, credential vault, autofill, cookie bridge), troubleshooting, and worked examples, see [`docs/REFERENCE.md`](docs/REFERENCE.md).
 

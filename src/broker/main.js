@@ -22,7 +22,7 @@
 // tools), so a session that never calls a tool costs no upstream import and
 // no Brave. Upstream tools run in-process with their args parsed by
 // upstream's own zod shapes; own-tools (W2D) run with the ctx W2D's
-// toolContext builds; only tabs_new opens tabs. Idle policy:
+// toolContext builds; only tabs_new and fingerprint_log open tabs. Idle policy:
 // Brave closes after 20 min without a tool call; the broker exits after 10
 // min without connections. Both close Brave gracefully (Browser.close
 // flushes cookies; a kill loses ~30 s).
@@ -34,6 +34,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { unknownTabId } = require("../own-tools/_tabs.js");
 const { claimPipe, resolveEndpoint, brokerHome, keyFileFor, loadOrCreateKey, restoreKeyFile, verifyPipeOwner, serverHello, settingsHash } = require("./pipe-server.js");
 
 const MINUTE = 60_000;
@@ -133,6 +134,7 @@ const TAB_ID_SCHEMA = Object.freeze({
 // first 2,048 characters (4,096 from v2.1.296). test/upstream-contract.test.js
 // checks every tool and argument named here against upstream.
 const SERVER_INSTRUCTIONS = [
+  "Before you open a shop or another site that may block bots, call stealth_apply (once per session).",
   "Start with navigation_go-to: it returns the page as an accessibility tree in `output`, where each element carries [ref=eN]. " +
     "Pass a ref as the `selector` of interaction_* tools and content_take-screenshot (\"e12\" or \"@e12\"); any other tool's `selector` is CSS. " +
     "A ref acts on the element it was shown for, until the next snapshot (which numbers from e1 again) or navigation. When a call says a ref is gone, take a new snapshot (a11y_take-aria-snapshot). " +
@@ -145,7 +147,8 @@ const SERVER_INSTRUCTIONS = [
     "in a tab from tabs_new that you close after: the last width stays until its page is closed.",
   "`execute` batches steps in one call: `await callTool(name, input)` runs a tool and returns its output to the script; `page` is the Playwright page. " +
     "Return only what you need from the script.",
-  "To see what a click sent and which code sent it, pass the networkMarker from its result to network_log as `since`; script_search finds a string in the page's JavaScript; site_report tells what the site runs on and which API routes it called.",
+  "What a click sent and which code sent it: network_log, with the networkMarker from the click's result as `since`. What the site runs on, and its API routes: site_report. " +
+    "Its JavaScript: script_search, scripts_save. What it checks about the browser: fingerprint_log.",
   "Parallel subagents share this session's browser tab: each should call tabs_new, pass the returned tabId on every call, and call tabs_close when done.",
   "Debug / React / scenario / trace tools are hidden to save context. If a task clearly needs one, ask the user, then call the `toolsets` tool.",
 ].join("\n");
@@ -280,8 +283,6 @@ function tabKeyOf(tabId) {
   }
   return tabKey;
 }
-
-const unknownTabMessage = (tabKey) => `unknown tabId ${JSON.stringify(tabKey)}; call tabs_new or tabs_list`;
 
 // Playwright colours its error text for a terminal; in a tool result the codes are noise.
 const stripAnsi = (s) => String(s).replace(/\u001b\[[0-9;]*m/g, "");
@@ -553,7 +554,13 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
   }
 
   const registry = new SessionRegistry({
-    upstream: { createContext: async (sessionKey) => (await getUpstream()).up.createContext(sessionKey) },
+    upstream: {
+      createContext: async (sessionKey, { ownContext }) => {
+        const { up } = await getUpstream();
+        const create = () => up.createContext(sessionKey);
+        return ownContext ? getWindowPages().inOwnContext(create) : create();
+      },
+    },
     supervisor: {
       ensure: ensureBrave,
       on: (event, fn) => (typeof supervisor.on === "function" ? supervisor.on(event, fn) : undefined),
@@ -691,8 +698,8 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       }
       // sessionless (scenario store): no context, no window, no Brave
       if (!entry.pageTool) return await runUpstream(up, null, entry, parsed.data);
-      // only tabs_new opens tabs (W2D); main always exists
-      if (!knownTab(connId, tabKey)) return errorResult(`Error: ${unknownTabMessage(tabKey)}`);
+      // only tabs_new and fingerprint_log open tabs (W2D); main always exists
+      if (!knownTab(connId, tabKey)) return errorResult(`Error: ${unknownTabId(tabKey)}`);
       const ctx = await registry.getCtx(connId, tabKey);
       checkProxyCredentials();
       const notice = registry.takeResetNotice(connId, tabKey) || (name === "o11y_get-console-messages" && stealth.covers(ctx.page) ? NO_CONSOLE_NOTICE : null);
@@ -845,6 +852,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       sessions.set(connId, Date.now());
       if (hello) {
         if (hello.reconnect) registry.noteReset(connId, MAIN_TAB, "the browser broker restarted");
+        if (typeof hello.stealth === "boolean") stealth.remember(connId, hello.stealth);
         if (hello.settings && hello.settings !== ownSettings && !warnedSettings) {
           warnedSettings = true;
           log(`WARNING: session ${connId} has browser settings (BROWSER_*, telemetry, upstream tool options) that differ from the ones this broker started with; the broker keeps its own until it restarts (10 min after its last session)`);
@@ -1152,6 +1160,7 @@ function brokerEnv(processEnv = process.env, applyLocalConfig = require("../loca
 }
 
 async function main(argv = process.argv.slice(2)) {
+  require("../process-shim.js").goFirst(process.pid);
   const args = parseArgs(argv);
   const env = brokerEnv();
   const endpoint = resolveEndpoint(env);

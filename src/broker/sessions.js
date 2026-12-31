@@ -26,14 +26,17 @@
 
 "use strict";
 
+const { hasOwnContext } = require("../own-tools/_tabs.js");
+
 const MAIN_TAB = "main";
 
 const sessionKeyOf = (connId, tabKey) => `${connId}:${tabKey}`;
 
-function resetNoticeText(reason) {
+function resetNoticeText(reason, tabKey) {
   return (
     `[browser-mcp-relay] This tab was reset because ${reason}: its page, URL, console/network buffers, ` +
-    "element refs, stubs and emulation are gone. Navigate again before relying on earlier state."
+    "element refs, stubs and emulation are gone. Navigate again before relying on earlier state." +
+    (hasOwnContext(tabKey) ? " Its recording and its logins are gone too: to record, call fingerprint_log with action: \"start\" again." : "")
   );
 }
 
@@ -62,7 +65,8 @@ async function closeQuietly(ctx, log) {
 class SessionRegistry {
   /**
    * @param {object} opts
-   * @param {{createContext: (sessionKey: string) => Promise<object>}} opts.upstream — W2B loadUpstream() result (or a lazy facade)
+   * @param {{createContext: (sessionKey: string, options: {ownContext: boolean}) => Promise<object>}} opts.upstream — W2B loadUpstream() result (or a lazy facade);
+   *   ownContext: the tab's page is to have a browser context of its own (inOwnContext, window-pages.js)
    * @param {{ensure: () => Promise<object>, on?: Function, checkAlive?: () => boolean}} opts.supervisor — W2C BraveSupervisor
    * @param {(msg: string) => void} [opts.log]
    * @param {(connId: string, page: object) => Promise<void>} [opts.preparePage] — runs before a tab is handed out, on every call; a rejection fails the call (stealth.js)
@@ -151,7 +155,7 @@ class SessionRegistry {
           // read after ensure(): it may have waited out an idle close whose
           // 'down' already reset everything; this Brave is the new one
           epoch = this._epoch;
-          return this.upstream.createContext(sessionKeyOf(connId, tabKey));
+          return this.upstream.createContext(sessionKeyOf(connId, tabKey), { ownContext: hasOwnContext(tabKey) });
         });
       } catch (e) {
         gone = this._gone(connId, tabKey, entry);
@@ -327,11 +331,11 @@ class SessionRegistry {
     this._setNotice(connId, tabKey, reason);
   }
 
-  /** An open context of any connection (none is created), or null. */
+  /** An open context of any connection (none is created) in the browser context the tabs share, or null. */
   anyOpenCtx() {
     this._checkAlive();
     for (const tabs of this._conns.values()) {
-      for (const entry of tabs.values()) if (entry.ctx && isAlive(entry.ctx)) return entry.ctx;
+      for (const [tabKey, entry] of tabs) if (entry.ctx && !hasOwnContext(tabKey) && isAlive(entry.ctx)) return entry.ctx;
     }
     return null;
   }
@@ -342,7 +346,7 @@ class SessionRegistry {
     if (!notices || !notices.has(tabKey)) return null;
     const reason = notices.get(tabKey);
     notices.delete(tabKey);
-    return resetNoticeText(reason);
+    return resetNoticeText(reason, tabKey);
   }
 }
 

@@ -353,6 +353,36 @@ test("hello: carries the session's KEYED settings hash, and reconnect=true only 
   assert.notStrictEqual(fb.hellos[1].msg.nonce, fb.hellos[0].msg.nonce);
 });
 
+test("hello: tells the next broker whether the session had stealth on, so that its first page there has it", async (t) => {
+  const pipe = testPipe("hello-stealth");
+  const fb = await fakeBroker(t, pipe, { reply: (msg) => (msg.params?.arguments?.broken ? { jsonrpc: "2.0", id: msg.id, result: { content: [], isError: true } } : { jsonrpc: "2.0", id: msg.id, result: { content: [] } }) });
+  const h = shimHarness(t, pipe);
+  h.send(INIT);
+  await h.response(1);
+  let id = 1;
+  const apply = async (args) => {
+    h.send({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "stealth_apply", ...(args && { arguments: args }) } });
+    await h.response(id);
+  };
+  const next = async () => {
+    const before = fb.hellos.length;
+    fb.dropAll();
+    await until(() => !h.shim.sock, 3000, "the shim to notice the drop");
+    h.send({ jsonrpc: "2.0", id: ++id, method: "echo", params: {} });
+    await h.response(id);
+    assert.strictEqual(fb.hellos.length, before + 1);
+    return fb.hellos.at(-1).msg.stealth;
+  };
+  assert.strictEqual(await next(), undefined, "it never chose: the broker's setting counts");
+  await apply({ off: true, broken: true });
+  assert.strictEqual(await next(), undefined, "a call that failed changes nothing");
+  await apply();
+  assert.strictEqual(await next(), true);
+  assert.strictEqual(await next(), true, "also after the second restart");
+  await apply({ off: true });
+  assert.strictEqual(await next(), false);
+});
+
 test("hello: a stale cached key is re-read from the key file once before the owner is called a squatter", async (t) => {
   const pipe = testPipe("stalekey");
   const fb = await fakeBroker(t, pipe); // answers with the key in KEY_FILE

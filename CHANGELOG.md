@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.8.0 — see what a site checks
+
+Upgrading from v0.7.x: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. Restart your MCP client to see the two new tools; in a session that stays open, call `stealth_apply` again if you had it on. No dependency changes, and nothing to change in your MCP config.
+
+- **New: `fingerprint_log`.** Records which script of a page checks what about your browser: navigator, screen, plugins, canvas, WebGL, audio, fonts and more, also from iframes, workers and code made on the fly, which is counted for the script that made it. `start` opens a new tab, you open the page there, and read. The page goes on while its checks are noted, and none of the browser's functions is changed. That tab has its own cookies and no logins, so that your other tabs don't notice it. Each page in it starts about 0.2 seconds later, so it is off until you start it.
+- **New: `scripts_save`.** Writes all of a page's JavaScript and WebAssembly to a folder, with an `index.json` that says which script made which. With `fingerprint_log` running, code that ran once, which the browser would drop, is in it too. Not in it: what a worker or an iframe of another site ran before it ended (the answer says so), and the code of service workers, shared workers and popups.
+- **Your AI is told to turn stealth on first.** The relay's instructions now say to call `stealth_apply` before opening a shop or another site that may block bots. It only helps when it is on before the site looks. Broker mode.
+- **Stealth stays on when the broker restarts.** A session that had called `stealth_apply` went on without it after `npm run broker:stop` or a crash, and only learned that its tab was reset.
+- **`script_search`** works while `fingerprint_log` records. A script file that gives itself another name (`sourceURL`) is listed under its real address. On a page that generates code without end it no longer holds up the other sessions for up to a minute; more than 50,000 scripts are not searched.
+- **A page that takes all of a small computer no longer keeps every session waiting for a minute and more.** The broker and Brave's main process, which everything from every tab goes through, now run at "above normal" priority, one step up; the pages stay at normal.
+- **The weekly check with the newest Brave** covers the two new tools as well.
+
 ## v0.7.0 — sites see an ordinary Brave
 
 Upgrading from v0.6.x: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. In legacy mode (the macOS and Linux default), restart your MCP client. No dependency changes, and nothing to change in your MCP config.

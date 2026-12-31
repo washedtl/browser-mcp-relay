@@ -18,6 +18,8 @@
 // Install before upstream's first connection: browsers attached earlier
 // aren't recorded and keep opening tabs.
 //
+// A tab that is recorded gets a browser context of its own (inOwnContext).
+//
 // Placement: `cascade` (default; visible, stepped so windows don't stack)
 // or `offscreen` (left of every display; still renders at full rate).
 // Minimized windows DO stall (rAF 2/s, screenshots 3-5 s), so callers run
@@ -31,6 +33,7 @@
 
 "use strict";
 
+const { AsyncLocalStorage } = require("node:async_hooks");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const { resolveUpstreamPackage } = require("./upstream-inproc.js");
@@ -105,6 +108,52 @@ async function waitForTargetPage(context, browser, targetId) {
 
 let cascadeIndex = 0;
 
+// set while inOwnContext creates a session: { context } once its page is open
+const ownContext = new AsyncLocalStorage();
+
+/**
+ * The upstream session `create` makes, its page in a browser context of its
+ * own, which goes when the session is closed. Brave runs pages and iframes of
+ * one site in one process, also those of different tabs, and what a debugger
+ * does to a script there it does to all of them: a recorded tab
+ * (script-recorder.js) held up and crashed pages of other sessions. Pages of
+ * different contexts never share a process. Such a context starts without
+ * cookies and logins.
+ * @param {() => Promise<object>} create
+ * @returns {Promise<object>} the session context
+ */
+async function inOwnContext(create) {
+  const own = { context: null };
+  try {
+    const ctx = await ownContext.run(own, create);
+    if (!own.context) throw new Error("[broker] the tab got no browser context of its own (installWindowPerPage not called?)");
+    ctx.browserContext = own.context; // where upstream opens the next page when this one is closed
+    const close = ctx.close;
+    ctx.close = async () => {
+      try {
+        return await close.call(ctx);
+      } finally {
+        await own.context.close().catch(() => {}); // Brave may be gone
+      }
+    };
+    return ctx;
+  } catch (e) {
+    await own.context?.close().catch(() => {});
+    throw e;
+  }
+}
+
+/** Playwright's newPage, its window then moved to where a page's window goes. */
+async function newPlacedPage(origNewPage, context, placement, args = []) {
+  const page = await origNewPage.apply(context, args);
+  try {
+    const browser = context.browser();
+    const { windowId } = await sendBrowser(browser, "Browser.getWindowForTarget", { targetId: await targetIdOf(page) });
+    await sendBrowser(browser, "Browser.setWindowBounds", { windowId, bounds: windowBounds(placement, cascadeIndex++) });
+  } catch { /* closed meanwhile, or not to be moved: the page works where it is */ }
+  return page;
+}
+
 /**
  * The replacement for BrowserContext.prototype.newPage. Exported for tests.
  * @param {Function} origNewPage Playwright's newPage
@@ -114,10 +163,15 @@ let cascadeIndex = 0;
 function makeNewPage(origNewPage, getPlacement, isCdpAttached = (b) => cdpBrowsers.has(b)) {
   return async function newPageInOwnWindow(...args) {
     const browser = typeof this.browser === "function" ? this.browser() : null;
-    // Launched browsers (persistent or not) keep Playwright's behaviour; so do
-    // newContext() contexts of a CDP browser, where a raw createTarget would
-    // land in the default context instead.
-    if (!browser || !isCdpAttached(browser) || browser.contexts()[0] !== this) return origNewPage.apply(this, args);
+    // Launched browsers (persistent or not) keep Playwright's behaviour.
+    if (!browser || !isCdpAttached(browser)) return origNewPage.apply(this, args);
+    // In a newContext() context a raw createTarget would land in the default one.
+    if (browser.contexts()[0] !== this) return newPlacedPage(origNewPage, this, getPlacement(), args);
+    const own = ownContext.getStore();
+    if (own && !own.context) {
+      own.context = await browser.newContext({ viewport: null }); // null: as large as its window, as in the default context
+      return newPlacedPage(origNewPage, own.context, getPlacement());
+    }
     const bounds = windowBounds(getPlacement(), cascadeIndex++);
     const { targetId } = await sendBrowser(browser, "Target.createTarget", {
       url: "about:blank", newWindow: true, background: true, ...bounds,
@@ -230,6 +284,7 @@ async function showWindow(page) {
 
 module.exports = {
   installWindowPerPage,
+  inOwnContext,
   ensureNotMinimized,
   showWindow,
   // exported for tests and sibling broker modules

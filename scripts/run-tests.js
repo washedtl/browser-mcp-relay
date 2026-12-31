@@ -38,6 +38,7 @@ const SERIAL_FILES = [
   "e2e-broker.test.js",
   "emulate-device-proxy.test.js",
   "network-tools.test.js",
+  "script-recorder.test.js",
   "shim.test.js",
   "site-report.test.js",
   "snapshot-refs.test.js",
