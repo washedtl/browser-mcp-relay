@@ -766,9 +766,11 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
   });
 
   test("REF_ARGS names every upstream tool that takes a ref, and only those", () => {
+    // upstream's handler is under the relay's own wrappers (Object.create)
+    const handlers = (tool) => (tool && tool.handle ? tool.handle.toString() + handlers(Object.getPrototypeOf(tool)) : "");
     const taking = upstream.tools
       .filter((e) => Object.keys(e.inputShape).some((k) => /selector$/i.test(k)))
-      .filter((e) => /resolveSelectorOrRef|captureScreenshot/.test(e.tool.handle.toString() + Object.getPrototypeOf(e.tool).handle.toString()))
+      .filter((e) => /resolveSelectorOrRef|captureScreenshot/.test(handlers(e.tool)))
       .map((e) => [e.tool.name(), Object.keys(e.inputShape).filter((k) => /selector$/i.test(k))]);
     assert.ok(taking.length > 5, "the scan of upstream's handlers found nothing");
     assert.deepStrictEqual(Object.fromEntries(taking.sort()), Object.fromEntries(Object.entries(REF_ARGS).sort()));
