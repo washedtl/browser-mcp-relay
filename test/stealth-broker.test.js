@@ -103,7 +103,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     await stealthed.call("tabs_close", { tabId });
   });
 
-  test("the tools work: snapshot and click by ref, form_fill, screenshot, network_log, script_search, site_report, emulate_device", async () => {
+  test("the tools work: snapshot and click by ref, form_fill, screenshot, network_log, script_search, site_report, fingerprint_log, scripts_save, emulate_device", async () => {
     const tree = (await stealthed.call("a11y_take-aria-snapshot")).output;
     const ref = /button "Buy" \[ref=(e\d+)\]/.exec(tree)[1];
     await stealthed.call("interaction_click", { selector: ref });
@@ -114,6 +114,14 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     assert.strictEqual((await stealthed.call("network_log", { urlFilter: "/api/stock" })).requests.length, 1);
     assert.ok(JSON.stringify(await stealthed.call("script_search", { query: "x-shop-signature" })).includes("/app.js"));
     await stealthed.call("site_report");
+    await stealthed.call("fingerprint_log", { action: "start" });
+    await stealthed.call("navigation_reload", { includeSnapshot: false });
+    const outputDir = path.join(home, "scripts");
+    assert.ok((await stealthed.call("scripts_save", { outputDir })).files >= 1);
+    assert.ok(fs.existsSync(path.join(outputDir, "index.json")));
+    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
+    const recorded = await stealthed.call("fingerprint_log", { action: "stop" });
+    assert.strictEqual(recorded.pages.at(-1).url, `${base}/`);
     await stealthed.call("emulate_device", { userAgent: IPHONE });
     await stealthed.call("navigation_reload", { includeSnapshot: false });
     assert.match(await stealthed.inPage("navigator.userAgent"), /iPhone/);

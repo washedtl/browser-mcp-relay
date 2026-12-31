@@ -432,6 +432,8 @@ const OWN_TOOL_META = {
   capture_xhr: { sourceFile: "capture-xhr.js", category: "network" },
   network_log: { sourceFile: "network-log.js", category: "network" },
   script_search: { sourceFile: "script-search.js", category: "network" },
+  scripts_save: { sourceFile: "scripts-save.js", category: "network" },
+  fingerprint_log: { sourceFile: "fingerprint-log.js", category: "network" },
   site_report: { sourceFile: "site-report.js", category: "network" },
   cookies_export: { sourceFile: "cookies-export.js", category: "session" },
   cookies_import: { sourceFile: "cookies-import.js", category: "session" },

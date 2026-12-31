@@ -2,14 +2,13 @@
 // iframes and workers and in code made with eval.
 //
 // V8's own search (Debugger.searchInContent) on the sessions Playwright has
-// for the page, its cross-site iframes and its workers. The Debugger is on
-// only while the search runs, with pauses off, so a `debugger` statement a
-// site plants against developer tools does not stop the page.
+// for the page, its cross-site iframes and its workers (script-recorder.js).
 
 "use strict";
 
 const { errorResult, intArg, fitJson, finishes } = require("./_tool-args.js");
-const { networkRecorder, within, address } = require("../network-recorder.js");
+const { within, address } = require("../network-recorder.js");
+const { withScripts, sessionsOf } = require("../script-recorder.js");
 
 const PARALLEL = 16;
 const WAIT_MS = 15_000;
@@ -18,40 +17,19 @@ const MAX_URL_CHARS = 4_096; // a data: URL is the whole script
 const SLOW_FILTER = new Error("this urlFilter takes too long: use a plain part of the URL");
 const MAX_RESULT_CHARS = 30_000;
 
-const searches = new WeakMap(); // session → its latest search
-/** One search of a session at a time, also after a search that was given up on: the first to end would switch the Debugger off under the other. */
-function inTurn(session, run) {
-  const turn = (searches.get(session) || Promise.resolve()).then(run);
-  searches.set(session, turn.catch(() => {}));
-  return turn;
-}
-
-async function searchSession(session, urlFilter, search) {
-  const scripts = [];
-  const onScript = (s) => scripts.push(s);
-  const onPaused = () => session.send("Debugger.resume").catch(() => {}); // one that began before pauses were off
-  session.on("Debugger.scriptParsed", onScript);
-  session.on("Debugger.paused", onPaused);
-  try {
-    await Promise.all([session.send("Debugger.enable"), session.send("Debugger.setSkipAllPauses", { skip: true })]);
-    // not what extensions and Playwright run in worlds of their own
-    let queue = scripts.filter((s) => s.executionContextAuxData?.type !== "isolated");
-    if (urlFilter && !finishes(() => { queue = queue.filter((s) => urlFilter.test(s.url.slice(0, MAX_URL_CHARS))); })) throw SLOW_FILTER;
-    const searched = queue.length;
-    const hits = [];
-    await Promise.all(Array.from({ length: PARALLEL }, async () => {
-      for (let s = queue.shift(); s; s = queue.shift()) {
-        const { result } = await session.send("Debugger.searchInContent", { scriptId: s.scriptId, ...search }).catch(() => ({ result: [] })); // collected meanwhile
-        if (result.length) hits.push({ script: s, lines: result });
-      }
-    }));
-    return { searched, hits };
-  } finally {
-    session.off("Debugger.scriptParsed", onScript);
-    session.off("Debugger.paused", onPaused);
-    await session.send("Debugger.disable").catch(() => {});
-  }
-}
+const searchSession = (page, session, urlFilter, search) => withScripts(page, session, async (scripts) => {
+  let queue = scripts;
+  if (urlFilter && !finishes(() => { queue = queue.filter((s) => urlFilter.test(s.url.slice(0, MAX_URL_CHARS))); })) throw SLOW_FILTER;
+  const searched = queue.length;
+  const hits = [];
+  await Promise.all(Array.from({ length: PARALLEL }, async () => {
+    for (let s = queue.shift(); s; s = queue.shift()) {
+      const { result } = await session.send("Debugger.searchInContent", { scriptId: s.scriptId, ...search }).catch(() => ({ result: [] })); // collected meanwhile
+      if (result.length) hits.push({ script: s, lines: result });
+    }
+  }));
+  return { searched, hits };
+});
 
 module.exports = {
   name: "script_search",
@@ -89,9 +67,9 @@ module.exports = {
     }
 
     const search = { query: args.query, isRegex: !!args.regex, caseSensitive: !!args.caseSensitive };
-    const sessions = [...networkRecorder(page).manager._sessions.keys()].filter((s) => !s._closed); // Playwright keeps those of ended workers
+    const sessions = sessionsOf(page);
     let slowFilter = false;
-    const results = await Promise.all(sessions.map((s) => within(waitMs, inTurn(s, () => searchSession(s, urlFilter, search))).catch((e) => { // an iframe or worker may go away meanwhile, or be stuck
+    const results = await Promise.all(sessions.map((s) => within(waitMs, searchSession(page, s, urlFilter, search)).catch((e) => { // an iframe or worker may go away meanwhile, or be stuck
       slowFilter ||= e === SLOW_FILTER;
       return null;
     })));

@@ -1,9 +1,10 @@
 # stealth.yml: does stealth still hold with the newest Brave?
 #
-# Installs the current Brave on a fresh Windows runner and runs the two test
-# files that need one: stealth.test.js (a stealthed tab against an ordinary
-# Brave) and stealth-broker.test.js (the setting and the tool, through the
-# whole broker). clean-clone.yml runs everything else, without a Brave.
+# Installs the current Brave on a fresh Windows runner and runs the test files
+# that depend on its version: stealth.test.js (a stealthed tab against an
+# ordinary Brave), stealth-broker.test.js (the setting and the tool, through
+# the whole broker) and script-recorder.test.js (fingerprint_log and
+# scripts_save). clean-clone.yml runs everything else, without a Brave.
 #
 # Weekly because Brave updates itself: a release that shows a page the
 # debugger, or that quiet mode can't follow, turns this red without any
@@ -23,8 +24,14 @@ on:
       - "package-lock.json"
       - "src/broker/**"
       - "src/cdp-bridge.js"
+      - "src/fingerprint-reads.js"
+      - "src/network-recorder.js"
+      - "src/script-recorder.js"
+      - "src/own-tools/fingerprint-log.js"
+      - "src/own-tools/scripts-save.js"
       - "src/own-tools/stealth-apply.js"
       - "test/fixtures/**"
+      - "test/script-recorder.test.js"
       - "test/stealth*.test.js"
   workflow_dispatch:
 
@@ -57,4 +64,4 @@ jobs:
           node -e "const b = require('./test/fixtures/temp-brave.js'); console.log(b.BRAVE_PATH); process.exit(b.braveAvailable() ? 0 : 1)"
 
       - name: Stealth tests
-        run: node --test --test-concurrency=1 --test-timeout=120000 test/stealth.test.js test/stealth-broker.test.js
+        run: node --test --test-concurrency=1 --test-timeout=120000 test/stealth.test.js test/stealth-broker.test.js test/script-recorder.test.js

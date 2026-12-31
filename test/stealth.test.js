@@ -22,6 +22,7 @@ const { chromium } = require("playwright-core");
 const { BRAVE_PATH, braveAvailable, makeProfileDir, removeProfile } = require("./fixtures/temp-brave.js");
 const { BraveSupervisor } = require("../src/broker/brave-supervisor.js");
 const { CdpProxy } = require("../src/broker/cdp-proxy.js");
+const { startRecording, recorderOf } = require("../src/script-recorder.js");
 
 const PROBE = fs.readFileSync(path.join(__dirname, "fixtures", "stealth-probe.js"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -123,24 +124,32 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     if (site) { site.closeAllConnections(); site.close(); }
   });
 
-  test("a page reads the same things as in an ordinary Brave: no webdriver, no debugger in the page or its workers", async () => {
+  test("a page reads the same things as in an ordinary Brave: no webdriver, no debugger in the page or its workers, also while fingerprint_log records", async () => {
     const dir = makeProfileDir("ordinary");
     const ordinary = spawn(BRAVE_PATH, [
       "--headless=new", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--do-not-de-elevate",
       "--disable-blink-features=AutomationControlled", `${base}/page?label=ordinary`,
     ], { stdio: "ignore" });
     try {
-      const [expected] = await Promise.all([reportOf("ordinary"), stealthTab(`${base}/page?label=stealth`)]);
-      const got = await reportOf("stealth");
-      assert.deepStrictEqual(got.webdriver, [false, true, false], "value, native getter, value in a new frame");
-      assert.deepStrictEqual(got.leaks, {});
-      assert.deepStrictEqual(got.worker.leaks, {});
+      const recorded = await stealthTab();
+      await startRecording(recorded);
+      const [expected] = await Promise.all([reportOf("ordinary"), stealthTab(`${base}/page?label=stealth`), recorded.goto(`${base}/page?label=recorded`)]);
       // Brave makes these up per browser session (its fingerprint protection)
       const comparable = (r) => {
         assert.strictEqual(r.cores, r.worker.cores, "page and worker agree");
         return { ...r, cores: 0, worker: { ...r.worker, cores: 0 }, plugins: [r.plugins[0], r.plugins.length], memory: 0 };
       };
-      assert.deepStrictEqual(comparable(got), comparable(expected));
+      for (const label of ["stealth", "recorded"]) {
+        const got = await reportOf(label);
+        assert.deepStrictEqual(got.webdriver, [false, true, false], `${label}: value, native getter, value in a new frame`);
+        assert.deepStrictEqual(got.leaks, {}, label);
+        assert.deepStrictEqual(got.worker.leaks, {}, label);
+        assert.deepStrictEqual(comparable(got), comparable(expected), label);
+      }
+      const checks = recorderOf(recorded).report().pages[0].scripts.map((s) => [s.script.replace(/^blob:.*/, "blob:"), s.in, s.checks["Navigator.webdriver"] || s.checks["WorkerNavigator.userAgent"]]);
+      assert.ok(checks.some(([script, where, n]) => script === `${base}/probe.js` && !where && n === 2), JSON.stringify(checks));
+      assert.ok(checks.some(([script, where, n]) => script === "blob:" && where === "worker" && n === 1), JSON.stringify(checks));
+      await recorded.close();
     } finally {
       ordinary.kill();
       await removeProfile(dir).catch(() => {});

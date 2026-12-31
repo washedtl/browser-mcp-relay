@@ -1055,7 +1055,7 @@ test("toCallToolResult: the colour codes Playwright puts in its errors are remov
   });
 });
 
-test("SERVER_INSTRUCTIONS: says how to read a page, keep results small and batch steps; fits the smallest client limit", () => {
+test("SERVER_INSTRUCTIONS: says when to turn stealth on, how to read a page, keep results small and batch steps; fits the smallest client limit", () => {
   const { SERVER_INSTRUCTIONS } = require("../src/broker/main.js");
   const { MAX_RESULT_CHARS } = require("../src/broker/result-limit.js");
   assert.ok(SERVER_INSTRUCTIONS.length < 2048, `${SERVER_INSTRUCTIONS.length} characters: Claude Code cut instructions at 2,048 before v2.1.296`);
@@ -1065,6 +1065,8 @@ test("SERVER_INSTRUCTIONS: says how to read a page, keep results small and batch
     /hidden to save context/, /Debug \/ React \/ scenario \/ trace/, /ask the user/, /`toolsets`/]) {
     assert.match(SERVER_INSTRUCTIONS, re);
   }
+  // it helps only before the site is opened, so it comes before the advice to open one
+  assert.match(SERVER_INSTRUCTIONS, /^Before you open a shop [^\n]*call stealth_apply/);
   // the script gets a nested output without a third argument; `true` also copies each one into the result
   assert.doesNotMatch(SERVER_INSTRUCTIONS, /callTool\([^)]*,\s*true\s*\)/);
   // Playwright cannot hand a resized page back to its window's size, so the width check gets a tab of its own
