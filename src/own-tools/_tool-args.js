@@ -11,6 +11,7 @@
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const LEADING_DOUBLE_SEPARATOR = /^[\\/]{2}/;
 
@@ -139,4 +140,15 @@ async function writeOutputFile(p, text, overwrite) {
   return { path: target, bytes: Buffer.byteLength(text) };
 }
 
-module.exports = { errorResult, intArg, fitJson, absolutePathArg, outputPathArg, writeExclusive, writeOutputFile };
+/** Runs `fn` for a second at most; false when that was too short. A regex can take minutes, and all sessions share this thread. */
+function finishes(fn) {
+  try {
+    vm.runInNewContext("fn()", { fn }, { timeout: 1_000 });
+    return true;
+  } catch (e) {
+    if (e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") return false;
+    throw e;
+  }
+}
+
+module.exports = { errorResult, intArg, fitJson, finishes, absolutePathArg, outputPathArg, writeExclusive, writeOutputFile };

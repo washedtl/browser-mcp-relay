@@ -430,6 +430,8 @@ const OWN_TOOL_META = {
   file_upload: { sourceFile: "file-upload.js", category: "forms" },
   form_fill: { sourceFile: "form-fill.js", category: "forms" },
   capture_xhr: { sourceFile: "capture-xhr.js", category: "network" },
+  network_log: { sourceFile: "network-log.js", category: "network" },
+  script_search: { sourceFile: "script-search.js", category: "network" },
   cookies_export: { sourceFile: "cookies-export.js", category: "session" },
   cookies_import: { sourceFile: "cookies-import.js", category: "session" },
   stealth_apply: { sourceFile: "stealth-apply.js", category: "session" },

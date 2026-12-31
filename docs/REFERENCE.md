@@ -5,7 +5,7 @@ The slim README at the root of the repo is for getting up and running. This file
 ## Contents
 
 - [Tool catalog](#tool-catalog)
-  - [First-party tools (21)](#first-party-tools-21)
+  - [First-party tools (23)](#first-party-tools-23)
   - [Forwarded upstream tools (51)](#forwarded-upstream-tools-51)
   - [Results in broker mode](#results-in-broker-mode)
   - [Toolsets (hidden by default)](#toolsets)
@@ -35,11 +35,11 @@ The slim README at the root of the repo is for getting up and running. This file
 
 ## Tool catalog
 
-**72 tools total = 21 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
+**74 tools total = 23 first-party (built into this relay) + 51 forwarded from [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp).** 22 of them are hidden by default until you enable their [toolset](#toolsets).
 
 Both layers are merged into a single `tools/list` response, so to your MCP client they all just look like "tools the relay provides."
 
-### First-party tools (21)
+### First-party tools (23)
 
 #### 🔬 Performance & diagnostics
 
@@ -79,6 +79,18 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 | Tool | Purpose | Notable arg | Example use case |
 |---|---|---|---|
 | `capture_xhr` | Record XHR/fetch responses (compact by default: 2 KB bodies, ~100 KB total, headers opt-in) | `urlFilter` (regex), `outputPath` (full capture to a file) | Reverse-engineer a site API while logged in |
+| `network_log` | What the tab sent and received: requests with the function that started them, the names of the cookies sent, WebSocket and EventSource messages, from iframes and workers too ([more](#network_log-and-script_search)) | `since` (a click's `networkMarker`), `text`, `id` (one entry in full) | Which request did this button send, and from where in the code? |
+| `script_search` | Find a string in the JavaScript the tab has loaded: files, inline code, `eval`, iframes, workers | `query`, `regex`, `urlFilter` | Where is this request header built? |
+
+##### `network_log` and `script_search`
+
+- **What one click caused:** the interaction tools and `execute` return a `networkMarker`. Pass it to `network_log` as `since`. Every list has a `marker` for the next call. A message on a WebSocket that was already open counts too: the socket is listed with its `newMessages`, and `id` with the same `since` shows them. In legacy mode only `network_log` gives a marker: call it once before the click.
+- **Where a value comes from:** `text` looks in URLs, headers, request bodies, messages and the response bodies of documents, XHR and fetch. `foundIn` says where it was. `bodiesNotRead` counts the requests with a body it could not look in: still loading, no longer kept by the browser (it drops those of a page that was left), or no answer in time (15 seconds for the whole search). With `id`, `text` picks messages.
+- **Who sent it:** `from` is the call stack's first three functions, `id` gives up to 20. An `await` in between ends the stack: the callers before it are only known to a debugger, which `network_log` does not switch on.
+- **Cookies are listed by name.** The values of the `Cookie` and `Set-Cookie` headers are never recorded: `cookies_export` is the tool for those. A login the browser adds itself (HTTP Basic, a proxy's) is named but not shown, and one written in an address (`http://name:password@host/`) shows as `***`. Everything else is shown as it was sent, also an `Authorization` header the page set and a token in a URL or a body.
+- **Limits:** the last 1,000 requests and 1,000 messages of a tab (`incomplete` says when some of what you asked for is gone). URLs, header values and messages are cut at 4,096 characters. Of a request body `text` searches the first 16,384 characters (all of one that is a file or a Blob, which is read when you ask), and `id` shows 8,000; of the headers `id` shows 8,000 characters each way. `noResponseBody` and `noRequestBody` say why an entry comes without one: a redirect, still loading, not text, or gone with its page, iframe or worker. When a server asks for a login and the browser sends the request again with it, the headers are those of the first try. Event-stream messages are those of an `EventSource`; a stream the page reads with `fetch()` is one response that is "still loading" until it ends.
+- **Not in the list unless you ask with `types`:** images, fonts, styles, scripts, media, manifests and preflights. `leftOut` counts them. **Not covered:** service workers, shared workers, popups, and what a page sends at the moment it is left (`sendBeacon` or a `keepalive` fetch on `pagehide`): the browser reports none of it. In legacy mode recording starts with the first `network_log` or `script_search` call on the tab.
+- **`script_search` finds what is written out in a script that has loaded.** A name put together while the code runs, a script that loads later, or code that ran once and is gone from memory is not found. A match without a URL is `eval` code or a helper the relay itself runs in the page. A frame that is busy or behind a dialog is given up on after 15 seconds and counted in `notSearched`. A `regex` with `.*` can take very long on a minified file, and the page stands still while the browser looks: use a plain string, or `[^;]*`. `stopped` says when finding the places took too long and matches may be missing. The browser's debugger is on only while it searches, and `debugger` statements don't stop the page.
 
 #### 🍪 Session & cookies
 
@@ -248,6 +260,7 @@ What the broker changes in a forwarded tool's result before your MCP client gets
   - Refs are numbered from `e1` again in every snapshot, so only the latest one's count. Taken at the same time on one tab, that is the one that ends last. `annotateContent`, `annotateCursorInteractive` and a navigation tool's annotated screenshot take a snapshot too. A plain annotated screenshot does so only when there are no refs yet; when all of them are gone from the page, it is refused. An element that goes away while the picture is taken gets no label.
   - Upstream's check that a ref's role fits the tool (no click on a heading) is not made: the tool runs, as it does with a CSS selector.
   - Four limits: a page that reuses one element for another row (a recycled list row) keeps the ref on that element; the name of a `cursorInteractive` entry is its text, so the ref to a card with a countdown goes stale as it ticks (use a CSS selector there); refs of a snapshot inside an iframe are refused, since the tools look in the main page (upstream would act on a look-alike there); and legacy mode has upstream's own lookup.
+- **The interaction tools and `execute` add a `networkMarker`**, the `since` of [`network_log`](#network_log-and-script_search) for what the call caused.
 - **A screenshot with a `selector` is that element's image**, whatever `fullPage` says. The page is scrolled to bring the element into view and is left there. An element that is hidden or has no size fails after 5 seconds with `element is not visible`. Upstream alone checks that the element exists and returns the viewport, or the whole page with `fullPage`.
 - **Output files are named per call**, also for calls made with `callTool` inside `execute`, so two screenshots in one second are two files.
 - **Error text has no colour codes**, and neither do the lines an `execute` script logs. What the script returns is left as it is.
@@ -391,7 +404,7 @@ Claude session N ── stdio ──▶ shim ───────────�
       ┌────────────── broker (node src/broker/main.js, detached, de-elevated) ──────────────┐
       │ one MCP server per connection (cached catalog, toolsets, elicitation per session)   │
       │ SessionRegistry: (connection, tabId) → upstream session context = one window        │
-      │ browser-devtools-mcp IN-PROCESS (loaded on the first tools/call) + the 21 own-tools │
+      │ browser-devtools-mcp IN-PROCESS (loaded on the first tools/call) + the 23 own-tools │
       │ BraveSupervisor: launch, PID, crash → relaunch, graceful close                      │
       │ CdpProxy: CDP for upstream + own-tools, ws://127.0.0.1:<port>/<secret>/…            │
       │ control channel (broker:status / broker:stop) · the one relay Inspector (optional)  │
@@ -437,13 +450,13 @@ Claude session N ── stdio ──▶ shim ───────────�
                                             │ CDP (Playwright connectOverCDP)
                                             │
                                        relay's own-tools
-                                       (this repo, 21 tools)
+                                       (this repo, 23 tools)
 ```
 
 **How it works:**
 
 - 📥 The relay receives MCP messages on stdin from your client.
-- 📋 `tools/list` → serves the upstream catalog from a disk cache (`<repo>/.cache/upstream-catalog.json`, or a per-user cache dir if the repo is read-only) merged with the 21 own-tool definitions, minus hidden [toolsets](#toolsets). No Brave and no long-lived upstream child: the cache is rebuilt by a short-lived upstream spawn only when the upstream build, the bundle patch, or a catalog-shaping upstream env var changes. Upstream `outputSchema`s (~62K chars) are not sent.
+- 📋 `tools/list` → serves the upstream catalog from a disk cache (`<repo>/.cache/upstream-catalog.json`, or a per-user cache dir if the repo is read-only) merged with the 23 own-tool definitions, minus hidden [toolsets](#toolsets). No Brave and no long-lived upstream child: the cache is rebuilt by a short-lived upstream spawn only when the upstream build, the bundle patch, or a catalog-shaping upstream env var changes. Upstream `outputSchema`s (~62K chars) are not sent.
 - ⚙️ `tools/call` → either forwards to the upstream child (for the 51 forwarded tools) or runs an own-tool handler directly.
 - 🔌 Both paths attach to the same Brave instance: the upstream uses `BROWSER_CDP_CONNECT_URL`, own-tools use Playwright's `chromium.connectOverCDP` against the same port.
 - 🪶 One Brave per relay process. Brave is launched **lazily on the first `tools/call`**, not at startup.
@@ -856,7 +869,7 @@ With `BROWSER_RELAY_INSPECTOR_PORT` set, the **broker** hosts the one Inspector.
 |---|---|
 | **Pool overview** (`/`) — slot grid (claimed / idle / orphan), cookie-source freshness card, vault summary. Orphan slots get a **Reap** button that clears the stale lock + kills any leftover Brave processes holding that user-data-dir. | ![Pool overview](./screenshots/01-pool-overview.png) |
 | **Slot detail** (`/slot/N`) — per-slot live activity feed (request → response cards, last 100), click any event to see request JSON + response + timing in the Detail card. Empty in standalone mode; live in in-process mode. | ![Slot detail](./screenshots/02-slot-detail.png) |
-| **Tools catalog** (`/tools`) — all 72 tools (21 first-party + 51 forwarded), filter + per-tool detail | ![Tools catalog](./screenshots/03-tools-catalog.png) |
+| **Tools catalog** (`/tools`) — all 74 tools (23 first-party + 51 forwarded), filter + per-tool detail | ![Tools catalog](./screenshots/03-tools-catalog.png) |
 | **Activity history** (`/activity`) — cross-slot ring buffer of the last ~200 MCP tool calls, with filter pills (All / Requests / Responses / Errors) and time-range picker (5m / 1h / 24h). Empty in standalone mode. | ![Activity history](./screenshots/04-activity-history.png) |
 | **Settings** (`/settings`) — resolved config, env-var booleans, paste-ready `local-config.json` snippet | ![Settings](./screenshots/06-settings.png) |
 

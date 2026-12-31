@@ -37,6 +37,7 @@ const SERIAL_FILES = [
   "cookie-bridge/core-real-brave.test.js",
   "e2e-broker.test.js",
   "emulate-device-proxy.test.js",
+  "network-tools.test.js",
   "shim.test.js",
   "snapshot-refs.test.js",
   "upstream-contract.test.js",

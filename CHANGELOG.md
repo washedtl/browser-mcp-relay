@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### What a click sent, and which code sent it
+
+- **New: `network_log`.** What the tab sent and received: each request with the function that started it and the names of the cookies sent, plus WebSocket and EventSource messages, also from cross-site iframes and workers. `since` gives only what one click caused, `text` finds where a value comes from, `id` shows one entry in full. It listens to events Playwright already receives and changes nothing in the page.
+- **New: `script_search`.** Finds a string (a header name, an endpoint) in the JavaScript the tab has loaded, `eval` code, iframes and workers included, with the code around each match.
+- **The interaction tools and `execute` return a `networkMarker`** to pass to `network_log` as `since`. Broker mode only.
+
 ### Acting on the right element
 
 - **A snapshot ref no longer acts on another element.** With rows A, B and C that each have a "Delete" button, B's ref clicked C once row A was gone, and reported success. It was wrong on unchanged pages too: a ref from a snapshot of one section (`selector`) was counted from the top of the page, one to a field without a name was the first field on the page, and one from a `maxDepth` snapshot ignored the look-alikes that were cut off. A ref now holds the element the snapshot showed. When that element is gone or was renamed, or the page has navigated, the call is refused at once with a message that says to take a new snapshot; one that is only hidden for a moment, or shows a spinner in place of its name, is waited for. Annotated screenshots put each label on the element its ref acts on; when none of the latest snapshot's elements are left on the page, one is refused in the same way (it used to draw the old refs on look-alikes). Broker mode.
