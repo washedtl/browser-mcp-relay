@@ -302,21 +302,21 @@ function withSnapshotRefs(tool) {
     if (name === "content_take-screenshot" && args.annotate && !args.annotateContent && !args.annotateCursorInteractive) {
       call.labels = await latestLabels(ctx); // with those two options upstream takes a new snapshot
     }
-    const { page } = ctx;
-    /** Another document has none of the labels' elements, and upstream would wait 2 s for each: it skips the ones taken away here. */
-    const onNavigated = async () => {
-      const [ref] = Object.keys(call.labels ?? {});
-      if (!ref) return;
-      const [status] = (await statusOf(ctx, [ref])) ?? []; // an iframe's navigation and a new #hash come here too
-      if (status === "navigated") for (const each of Object.keys(call.labels)) delete call.labels[each];
+    const frame = ctx.page.mainFrame();
+    /**
+     * Another document has none of the labels' elements, and upstream would wait 2 s for each: it skips the ones taken away here.
+     * One stays: with none, upstream would take a snapshot of the new page, and e1 would silently mean something else.
+     */
+    const onNavigated = (e) => { // as in trackInFlightRequests: not for a new #hash
+      if (e.newDocument && !e.error) for (const ref of Object.keys(call.labels ?? {}).slice(1)) delete call.labels[ref];
     };
-    page.on("framenavigated", onNavigated);
+    frame._eventEmitter.on("navigated", onNavigated);
     try {
       const result = await currentCall.run(call, () => tool.handle(ctx, given));
       for (const a of result?.annotations || []) a.role = call.refs[a.ref].role;
       return result;
     } finally {
-      page.off("framenavigated", onNavigated);
+      frame._eventEmitter.off("navigated", onNavigated);
       if (call.taken) inFrame(call.taken.frame, (injected, id) => injected.snapshotRefs.drop(id), call.taken.id).catch(() => {});
     }
   }

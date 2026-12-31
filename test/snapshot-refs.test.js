@@ -620,9 +620,12 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
 
   test("a page that reloads while an annotated screenshot is taken doesn't hold it up for every label", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-refs-"));
+    const listening = () => ctx.page.mainFrame()._eventEmitter.listenerCount("navigated");
     const server = http.createServer((req, res) => {
+      if (req.url === "/nothing") { res.statusCode = 204; return res.end(); }
       res.setHeader("content-type", "text/html");
-      res.end(`<!doctype html><body>${Array.from({ length: 12 }, (_, i) => `<button>B${i}</button>`).join("")}`);
+      const busy = req.url === "/busy" ? "<script>for (const end = Date.now() + 2500; Date.now() < end;);</script>" : "";
+      res.end(`<!doctype html><body>${busy}${Array.from({ length: 12 }, (_, i) => `<button>B${i}</button>`).join("")}`);
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     try {
@@ -635,9 +638,36 @@ test.describe("snapshot refs", { skip: braveAvailable() ? false : "Brave not ins
         return { labels: annotations.length, ms: Date.now() - started };
       };
       const reloaded = await shotDuring(() => { setTimeout(() => location.reload(), 15); });
-      assert.ok(reloaded.labels < 12 && reloaded.ms < 5000, `${reloaded.labels} labels in ${reloaded.ms} ms`); // one label's 2 s at most
+      assert.ok(reloaded.labels < 12 && reloaded.ms < 5000, `${reloaded.labels} labels in ${reloaded.ms} ms`); // 2 s for the label being read, and for the one that stays
+      const busy = await shotDuring(() => { setTimeout(() => { location.href = "/busy"; }, 15); });
+      assert.ok(busy.labels < 12 && busy.ms < 8000, `${busy.labels} labels in ${busy.ms} ms, on a page that doesn't answer at first`);
+      const before = listening();
       const same = await shotDuring(() => { setTimeout(() => { location.hash = "here"; }, 15); });
       assert.strictEqual(same.labels, 12, "a #hash is not another page");
+      const nothing = await shotDuring(() => { setTimeout(() => { location.href = "/nothing"; }, 5); });
+      assert.strictEqual(nothing.labels, 12, "the page stays when the other one has no content");
+      assert.strictEqual(listening(), before, "no listener stays on the page");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a page that changes before an annotated screenshot reads its labels does not give old refs a new meaning", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-refs-"));
+    const server = http.createServer((req, res) => {
+      res.setHeader("content-type", "text/html");
+      res.end(`<!doctype html><body>${req.url === "/new" ? `${button("Delete account", "deleted")}<p id="cart">Cart</p>` : button("Save draft", "saved")}`);
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      await ctx.page.goto(`http://127.0.0.1:${server.address().port}/old`);
+      const [save] = refsOf(await snapshot(), 'button "Save draft"');
+      await change(() => { setTimeout(() => { location.href = "/new"; }, 300); });
+      await call("content_take-screenshot", { outputPath: dir, annotate: true, selector: "#cart" }); // waits for it, before it reads the labels
+      await assert.rejects(click(save), /Ref e1 \(button "Save draft"\) is from before the page navigated/);
+      assert.strictEqual(await clicked(), null);
     } finally {
       server.closeAllConnections();
       server.close();

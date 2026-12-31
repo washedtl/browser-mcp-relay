@@ -40,7 +40,8 @@
 //   zod v3        nested at browser-devtools-mcp/node_modules/zod
 //   playwright    its client emits "navigated" on frame._eventEmitter with
 //                 {newDocument: {request: channel}, error}; channel._object
-//                 is the Request (trackInFlightRequests); page.screenshot()
+//                 is the Request (trackInFlightRequests; snapshot-refs.js
+//                 listens to it too); page.screenshot()
 //                 drops an `element` option, elementHandle.screenshot() is
 //                 the element's image (screenshotTheElement)
 //
