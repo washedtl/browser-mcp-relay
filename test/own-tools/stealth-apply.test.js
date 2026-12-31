@@ -6,9 +6,9 @@ const test = require("node:test");
 const assert = require("node:assert");
 const tool = require("../../src/own-tools/stealth-apply.js");
 
-function setup({ tabs = [], problem = null } = {}) {
+function setup({ tabs = [] } = {}) {
   const calls = [];
-  const stealth = { problem, async set(connId, on, pages) { calls.push([connId, on, pages]); } };
+  const stealth = { async set(connId, on, pages) { calls.push([connId, on, pages]); } };
   const registry = { listTabs: () => tabs };
   return { calls, run: (args = {}) => tool.handler(args, { stealth, registry, connId: "c1" }) };
 }
@@ -42,12 +42,9 @@ test("off: true turns it off; an explicit null or false is on", async () => {
   assert.deepStrictEqual(calls.map((c) => c[1]), [false, true, true]);
 });
 
-test("quiet mode gave up on this Brave: an error with the reason, never \"on\"", async () => {
-  const { run } = setup({ problem: "Brave's object ids look different now" });
-  const r = await run();
-  assert.strictEqual(r.isError, true);
-  assert.match(r.content[0].text, /NOT on: Brave's object ids look different now/);
-  assert.strictEqual((await run({ off: true })).isError, undefined);
+test("stealth that can't be turned on is an error, never \"on\"", async () => {
+  const stealth = { set: async () => { throw new Error("quiet mode gave up"); } };
+  await assert.rejects(tool.handler({}, { stealth, registry: { listTabs: () => [] }, connId: "c1" }), /quiet mode gave up/);
 });
 
 test("legacy mode (no stealth in ctx): an error that says what to do, and that nothing changed", async () => {

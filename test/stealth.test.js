@@ -33,6 +33,10 @@ const PAGE = (framed) => `<!doctype html><title>shop</title><script src="/probe.
 <iframe id="same" src="/frame"></iframe><iframe id="cross" src="${framed}/frame"></iframe><iframe id="empty"></iframe>
 <iframe id="doc" srcdoc="<b>inline</b>"></iframe>`;
 
+// counts every read of globalThis, in the page and in a frame of it
+const WATCH = "window.reads = 0; const g = window; Object.defineProperty(window, 'globalThis', { configurable: true, get() { g.reads++; return g; } });";
+const WATCHED = `<!doctype html><script>${WATCH}</script><iframe srcdoc="<script>${WATCH}</script>"></iframe>`;
+
 test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
   let base;
@@ -70,6 +74,7 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/frame") return send("text/html", "<script src='/probe.js'></script><button id=in onclick=\"this.textContent='pressed'\">inside</button>");
       if (pathname === "/tall") return send("text/html", "<!doctype html><script src='/probe.js'></script><body style='height:6000px'>");
+      if (pathname === "/globalthis") return send("text/html", WATCHED);
       if (pathname === "/worker.js") return send("text/javascript", "self.inWorker = 41;");
       if (pathname === "/sw.js") return send("text/javascript", "self.inServiceWorker = 43;");
       if (pathname === "/report") {
@@ -180,6 +185,27 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
       const frame = await (await page.$(id)).contentFrame();
       assert.deepStrictEqual(await frame.evaluate(seen), { leaks: {}, lookedUp: [] }, id);
     }
+    await page.close();
+  });
+
+  test("a page that watches the global object sees nobody read it while it loads", async () => {
+    const page = await stealthTab();
+    const cdp = await context.newCDPSession(page);
+    await page.goto(`${base}/globalthis`);
+    await sleep(300);
+    const { result } = await cdp.send("Runtime.evaluate", { expression: "[window.reads, frames[0].reads]", returnByValue: true });
+    assert.deepStrictEqual(result.value, [0, 0]);
+    await page.close();
+  });
+
+  test("a second debugging session on the tab (newCDPSession: the accessibility snapshot tools) is quiet too", async () => {
+    const page = await stealthTab(`${base}/page`);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Runtime.enable");
+    assert.deepStrictEqual(await page.evaluate(() => window.consoleLeaks()), {});
+    const { result } = await cdp.send("Runtime.evaluate", { expression: "document.title", returnByValue: true });
+    assert.strictEqual(result.value, "shop");
+    await cdp.detach();
     await page.close();
   });
 

@@ -789,7 +789,9 @@ What a website can tell about the relay's Brave, and what the relay does about i
 | **Quiet tabs:** a page can't notice the attached debugger | After `stealth_apply`, or all with `BROWSER_RELAY_STEALTH=true` | Broker |
 | **Human input:** clicks, typing and scrolling at a person's pace | The same tabs | Broker |
 
-**How to use it.** Call `stealth_apply` before opening the site. It covers the session's open tabs, the tabs it opens later and the popups they open, never another session's tabs. A page that was already open needs a reload: it may have noticed the debugger while it loaded. `stealth_apply` with `off: true` ends it. To have it on for every session from the start, set `BROWSER_RELAY_STEALTH=true` in the MCP server's `env` or in `local-config.json`, then run `npm run broker:stop`; a session can still turn it off for itself. Legacy mode has no proxy between Playwright and Brave, so there `stealth_apply` returns an error that says so.
+**How to use it.** Call `stealth_apply` before opening the site. It covers the session's open tabs, the tabs it opens later and the popups they open from then on, never another session's tabs. A page that was already open needs a reload: it may have noticed the debugger while it loaded. `stealth_apply` with `off: true` ends it. To have it on for every session from the start, set `BROWSER_RELAY_STEALTH=true` in the MCP server's `env` or in `local-config.json`, then run `npm run broker:stop`; a session can still turn it off for itself. Legacy mode has no proxy between Playwright and Brave, so there `stealth_apply` returns an error that says so.
+
+Two kinds of tab `stealth_apply` does not reach: the one `lighthouse_audit` opens for itself, and one that a script in `execute` opens with `page.context().newPage()` (use `tabs_new`). `BROWSER_RELAY_STEALTH=true` covers those too.
 
 ### What it costs
 
@@ -798,11 +800,13 @@ What a website can tell about the relay's Brave, and what the relay does about i
 
 ### How it works
 
-**Quiet tabs.** Playwright turns on Chrome's `Runtime` debugging domain in every page, frame and worker. From then on Brave serializes every console argument for it, and that runs the page's own code (a getter on an error's `stack`, `Error.prepareStackTrace`): a page that logs such an object sees that someone is listening. In a quiet tab the broker's CDP proxy keeps that command to itself, and tells Playwright what it needs to know (the ids of the page's script contexts) from commands a page can't feel. The names Playwright's scripts look up in the page are replaced with random ones. If a Brave update ever makes this impossible, the relay goes back to normal debugging so that the tools keep working, writes one line to the broker log, and `stealth_apply` reports an error instead of "on".
+**Quiet tabs.** Playwright turns on Chrome's `Runtime` debugging domain in every page, frame and worker. From then on Brave serializes every console argument for it, and that runs the page's own code (a getter on an error's `stack`, `Error.prepareStackTrace`): a page that logs such an object sees that someone is listening. In a quiet tab the broker's CDP proxy keeps that command to itself, and tells Playwright what it needs to know (the ids of the page's script contexts) from commands a page can't feel. The names Playwright's scripts look up in the page are replaced with random ones. Service workers belong to no tab and no tool reads their console, so they are always quiet.
+
+If a Brave update ever makes this impossible, nobody goes on without stealth by accident: every tool call on a tab of a session that has stealth on returns an error that says why, until the session calls `stealth_apply` with `off: true`. Sessions without stealth are not affected.
 
 **Human input.** Playwright's clicks are real input (`isTrusted` is `true`), but no hand moves like that: the pointer jumps to the middle of the button, holds it for less than a millisecond, and a field gets its whole text in one event. In a stealthed tab the pointer takes a curved path, the button and the keys are held for a moment, text of up to 80 characters is typed key by key with matching key codes (longer or multi-line text arrives in one go, like a paste), and `interaction_scroll` turns the mouse wheel.
 
-`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible.
+`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible. GitHub runs it with the newest Brave every week (`.github/workflows/stealth.yml`).
 
 **Checked against public testers** (2026-12-31, Brave 157, a new profile, through the whole broker):
 
@@ -821,6 +825,7 @@ Those are tests of the browser. A real site also weighs the points below.
 | **Your IP address and its history** | Data-center and overused addresses are flagged before a script runs. | A residential connection (`BROWSER_RELAY_PROXY_URL`). |
 | **An account or profile without a past** | A profile with no cookies and no history is a weak signal by itself. | The relay's Brave keeps its profile, so its past grows with use. The [cookie bridge](#cookie-bridge) brings your logins along. |
 | **What your AI does** | 200 pages in five minutes looks automated, however each click looks. | Ask for less at a time. |
+| **Tools that read the page** | Snapshots, `content_get-as-*`, `interaction_scroll` and scripts in `execute` run code in the page itself, as a browser extension can. A page that sets traps on built-in functions (`eval`, `Map`) sees that something ran. Loading a page without a snapshot, screenshots, clicking and typing run nothing there. | On such a site, read less: `includeSnapshot: false`, and a screenshot instead of a snapshot. |
 | **CAPTCHAs** | The relay does not solve them. | `browser_show` brings the window up so that you can. |
 | **That it is Brave** | `navigator.brave` exists, and Brave randomizes some values on purpose. | Nothing. Pretending to be Chrome would be a contradiction to find. |
 | **Drags, touch and `interaction_scroll` with a `selector`** | They are sent as Playwright sends them. | |

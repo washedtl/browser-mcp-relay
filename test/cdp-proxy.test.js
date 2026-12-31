@@ -646,6 +646,20 @@ test("quiet: new CdpProxy({ quiet: true }) makes every tab quiet from its first 
   assert.deepStrictEqual(fake.sent("Runtime.enable"), []);
 });
 
+test("quiet: a page that answers only after minutes (a dialog held open while it loads) still gets its contexts", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { fakeOpts: { silent: ["Runtime.evaluate"] } });
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const enabled = client.send("Runtime.enable", {}, s);
+  while (!fake.sent("Runtime.evaluate").length) await new Promise(setImmediate);
+  t.mock.timers.tick(10 * 60_000);
+  t.mock.timers.reset();
+  fake.send({ id: fake.sent("Runtime.evaluate")[0].id, result: { result: { objectId: "-5.20.1" } }, sessionId: s });
+  assert.deepStrictEqual((await enabled).result, {});
+  assert.deepStrictEqual(client.events.filter((e) => e.method === "Runtime.executionContextCreated").map((e) => e.params.context.id), [20]);
+});
+
 test("quiet: a relaunched Brave starts clean; a detached session is forgotten", async (t) => {
   const { proxy, fake, client, page } = await withPageSession(t);
   proxy.quiet.set("T1", true);

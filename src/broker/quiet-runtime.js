@@ -13,9 +13,10 @@
 //   isolated worlds   Page.createIsolatedWorld answers with the id, and for a
 //                     world that already exists gives that one back.
 //   main world        no command answers with its id, but every object id is
-//                     "<isolate>.<context>.<n>": the object for globalThis
+//                     "<isolate>.<context>.<n>": the object for `this`
 //                     (top frame, worker), or for the frame's document
 //                     resolved in the main world (child frames), carries it.
+//                     Not globalThis: a page can put a getter on that name.
 // When they are made up: when the client enables the domain, and for every
 // new document (Page.frameAttached / frameNavigated). Brave's own rules are
 // kept: a main-frame navigation clears every context, a child's destroys its
@@ -36,6 +37,9 @@
 
 const crypto = require("node:crypto");
 
+// How long set() waits for a page that can't answer, such as one with a dialog
+// open. It follows as soon as it can: the commands are already on their way.
+const SET_TIMEOUT_MS = 5000;
 const WORKER_TYPES = new Set(["worker", "shared_worker", "service_worker"]);
 
 // Playwright's scripts look up and define names of their own in the page's
@@ -84,7 +88,8 @@ class QuietRuntime {
     if (!targetInfo || !targetInfo.targetId) return;
     const { targetId, type, openerId } = targetInfo;
     const parent = this._sessions.get(parentSessionId);
-    const tab = parent ? parent.tab : this._tabOf(targetId) || targetId;
+    // a session opened through a browser session belongs to its own target's tab
+    const tab = parent && parent.type !== "browser" ? parent.tab : this._tabOf(targetId) || targetId;
     const openerTab = openerId && this._tabOf(openerId);
     if (tab === targetId && openerTab && this._on.has(openerTab) && !this._on.has(tab)) this._on.set(tab, this._on.get(openerTab));
     const s = {
@@ -124,11 +129,15 @@ class QuietRuntime {
 
   /**
    * Make a tab quiet, or not. isQuiet() answers accordingly at once; resolves
-   * when Brave has followed (its Runtime domain closed, or open again).
+   * when Brave has followed (its Runtime domain closed, or open again), or
+   * after SET_TIMEOUT_MS.
    */
   async set(tabTargetId, on) {
     this._on.set(tabTargetId, on);
-    await Promise.all([...this._sessions.values()].filter((s) => s.tab === tabTargetId).map((s) => this._follow(s)));
+    const followed = Promise.all([...this._sessions.values()].filter((s) => s.tab === tabTargetId).map((s) => this._follow(s)));
+    let timer;
+    await Promise.race([followed, new Promise((resolve) => { timer = setTimeout(resolve, SET_TIMEOUT_MS); })]);
+    clearTimeout(timer);
   }
 
   /**
@@ -280,7 +289,7 @@ class QuietRuntime {
 
   async _announceAll(s) {
     if (WORKER_TYPES.has(s.type)) {
-      const id = this._contextIn(await this._call("Runtime.evaluate", { expression: "globalThis" }, s.id), "result");
+      const id = this._contextIn(await this._call("Runtime.evaluate", { expression: "this" }, s.id), "result");
       if (id !== null && this._live(s)) this._tell(s, id);
       return;
     }
@@ -308,7 +317,7 @@ class QuietRuntime {
     };
     const worlds = [...s.worlds].map(world);
     const id = top
-      ? this._contextIn(await this._call("Runtime.evaluate", { expression: "globalThis" }, s.id), "result")
+      ? this._contextIn(await this._call("Runtime.evaluate", { expression: "this" }, s.id), "result")
       : await this._childMainContext(s, await (worlds[0] || world(this._helperWorld)), current);
     if (id !== null && current()) this._tell(s, id, frameId, "", true);
     await Promise.all(worlds);

@@ -348,6 +348,6 @@ module.exports = {
     if (failed.length) result.isError = true;
     return result;
   },
-  // T2-A: test seam, kept under its old name (docs/BACKLOG.md cites it).
+  // T2-A: test seam, kept under its old name.
   synthesizeUserAgentMetadata: clientHintsFromUA,
 };

@@ -224,3 +224,10 @@ test("a tab that is gone: forget() drops its state, and a command that fails doe
   input.forget("S");
   input.forget("never seen");
 });
+
+test("a command without params is Brave's to refuse: sent on as it came", async () => {
+  const h = setup();
+  assert.strictEqual(await h.handle("Input.dispatchMouseEvent", undefined), "forwarded");
+  assert.strictEqual(await h.handle("Input.insertText", undefined), "forwarded");
+  assert.deepStrictEqual(h.sent.map((m) => m.params), [undefined, undefined]);
+});

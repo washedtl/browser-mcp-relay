@@ -7,6 +7,7 @@
 //   Target.detachFromTarget → {} + Target.detachedFromTarget (on the parent)
 //   Fake.emit {on, name, n} → an event `name` on session `on` (root when absent)
 //   Fake.autoAttach {targetInfo?} → Target.attachedToTarget{sessionId: new} on the caller's session
+//   a method in opts.silent  → nothing: the test answers with send()
 //   a method in opts.answers → {result: answers[method](params)}
 //   anything else → {echo: method, on: sessionId|null}
 
@@ -17,7 +18,7 @@ const { PipeConnection } = require("../../src/broker/cdp-proxy.js");
 
 let seq = 0; // session ids are unique across fakes, as Chromium's are across launches
 
-function fakePipeBrowser({ attachDelayMs = 0, answers = {} } = {}) {
+function fakePipeBrowser({ attachDelayMs = 0, answers = {}, silent = [] } = {}) {
   const toBrowser = new PassThrough();
   const fromBrowser = new PassThrough();
   const received = [];
@@ -36,6 +37,7 @@ function fakePipeBrowser({ attachDelayMs = 0, answers = {} } = {}) {
   function handle(msg) {
     const on = msg.sessionId ? { sessionId: msg.sessionId } : {};
     const reply = (result) => send({ id: msg.id, result, ...on });
+    if (silent.includes(msg.method)) return undefined;
     if (answers[msg.method]) return reply(answers[msg.method](msg.params));
     switch (msg.method) {
       case "Target.attachToBrowserTarget": {

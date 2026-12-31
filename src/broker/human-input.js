@@ -69,8 +69,8 @@ class HumanInput {
     if (!s) this._sessions.set(msg.sessionId, (s = { id: msg.sessionId, tail: Promise.resolve(), x: null, y: null, pressedAt: 0, keyDownAt: 0, keyUpAt: 0 }));
     s.tail = s.tail.then(async () => {
       const params = await this._prepare(s, msg).catch(() => msg.params);
-      if (params) forward({ ...msg, params });
-      else answer({});
+      if (params === null) answer({});
+      else forward({ ...msg, params });
     });
   }
 

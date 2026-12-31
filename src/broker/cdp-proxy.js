@@ -82,9 +82,12 @@ const LOGGED_REFUSALS = 20;
 const REFUSAL_WINDOW_MS = 10 * 60_000;
 // Playwright's connectOverCDP waits 30 s by default; the attach is part of that.
 const ATTACH_TIMEOUT_MS = 30_000;
-// A command of the proxy's own on a quiet tab waits for the page's main
-// thread, which a loading page can hold for seconds.
-const QUIET_CALL_TIMEOUT_MS = 30_000;
+// A quiet tab's contexts are asked for with commands that wait for the page's
+// main thread. A page holds that for as long as a dialog is open, and a tab
+// whose contexts nobody announced hangs, so the wait is a day: in effect
+// until the page answers or Brave goes away (both end it sooner).
+const QUIET_CALL_TIMEOUT_MS = 24 * 3600_000;
+const INPUT_CALL_TIMEOUT_MS = 30_000;
 
 // Secrets of every proxy this process has listened with. Kept for the
 // process's life: an error printed after a proxy closed is still redacted.
@@ -252,15 +255,15 @@ class CdpProxy {
     this.port = null;
     this.wsUrl = null;
     // a command of our own on a client's session, while the session is there
-    const call = async (method, params, sessionId) => (this._owner.has(sessionId) ? this._pipe.call(method, params, { sessionId, timeoutMs: QUIET_CALL_TIMEOUT_MS }) : null);
+    const callFor = (timeoutMs) => async (method, params, sessionId) => (this._owner.has(sessionId) ? this._pipe.call(method, params, { sessionId, timeoutMs }) : null);
     /** Which tabs are quiet: quiet.set(targetId, on). */
     this.quiet = new QuietRuntime({
       defaultOn: quiet,
       log: (m) => this._log(`cdp proxy: ${m}`),
-      call,
+      call: callFor(QUIET_CALL_TIMEOUT_MS),
       emit: (sessionId, method, params) => this._toOwner({ method, params, sessionId }),
     });
-    this._human = new HumanInput({ call });
+    this._human = new HumanInput({ call: callFor(INPUT_CALL_TIMEOUT_MS) });
   }
 
   /** @returns {Promise<{wsUrl: string, port: number}>} */

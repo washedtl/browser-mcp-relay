@@ -29,9 +29,6 @@ module.exports = {
     if (!stealth) return { content: [{ type: "text", text: LEGACY }], isError: true };
     const open = (await registry.listTabs(connId)).filter((t) => t.page && !t.page.isClosed());
     await stealth.set(connId, !off, open.map((t) => t.page));
-    if (!off && stealth.problem) {
-      return { content: [{ type: "text", text: `Stealth is NOT on: ${stealth.problem}. Pages can detect the debugger. Update browser-mcp-relay.` }], isError: true };
-    }
     const result = { stealth: off ? "off" : "on", tabs: open.map((t) => t.tabKey) };
     const loaded = open.filter((t) => t.page.url() !== "about:blank").map((t) => t.tabKey);
     if (!off && loaded.length) result.note = `Reload what is open in ${loaded.join(", ")}: those pages loaded without stealth and may have noticed the debugger already.`;

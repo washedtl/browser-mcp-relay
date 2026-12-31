@@ -233,6 +233,26 @@ test("turned on for a tab already in use: the domain is closed once, known conte
   assert.ok(h.created().some((c) => c.id === h.renderer.main("T")));
 });
 
+test("turned on while the page can't answer (a dialog is open): set() goes on after a few seconds, and the contexts still come", async (t) => {
+  const h = setup();
+  h.renderer.doc("T");
+  h.quiet.attached("S", page("T"));
+  await h.command("S", "Runtime.enable", {});
+  h.renderer.hold = true;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let done = false;
+  h.quiet.set("T", true).then(() => { done = true; });
+  await settle();
+  assert.strictEqual(done, false);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.strictEqual(done, true);
+  h.renderer.hold = false;
+  h.renderer.release();
+  await settle();
+  assert.deepStrictEqual(h.created().map((c) => c.id), [h.renderer.main("T")]);
+});
+
 test("turned on mid-navigation: a context Brave had no time to announce is found", async () => {
   const h = setup();
   h.quiet.attached("S", page("T"));
@@ -291,6 +311,19 @@ test("inherited: a quiet tab's frames, workers and popups are quiet from their f
   assert.deepStrictEqual(["S", "I", "W", "P", "S2", "O"].map((s) => h.quiet.isQuiet(s)), [true, true, true, true, true, false]);
   h.quiet.set("T", false);
   assert.deepStrictEqual(["S", "I", "W", "S2"].map((s) => h.quiet.isQuiet(s)), [false, false, false, false]);
+});
+
+test("a second session on a tab, opened through a browser session (Playwright's newCDPSession), is as quiet as the tab", () => {
+  const h = setup();
+  h.quiet.attached("S", page("T"));
+  h.quiet.attached("O", page("T2"));
+  h.quiet.set("T", true);
+  h.quiet.attached("B", { targetId: "browser-1", type: "browser" });
+  h.quiet.attached("S2", page("T"), "B");
+  h.quiet.attached("O2", page("T2"), "B");
+  assert.deepStrictEqual(["S2", "O2"].map((s) => h.quiet.isQuiet(s)), [true, false]);
+  h.quiet.set("T2", true);
+  assert.strictEqual(h.quiet.isQuiet("O2"), true, "and it follows the tab");
 });
 
 test("a frame inside a tab turned on later becomes quiet with it", async () => {

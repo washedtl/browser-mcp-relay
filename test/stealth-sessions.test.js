@@ -61,11 +61,41 @@ test("a tab that can't be switched is an error, not a tab used without stealth",
   await assert.rejects(stealth.apply("c1", gone), /no such target/, "and again on the next call");
 });
 
-test("once quiet mode has given up, no tab is covered, and problem says why", async () => {
+const GAVE_UP = /Brave changed.*off: true/s;
+
+test("once quiet mode has given up, a session with stealth on gets an error instead of a tab, until it turns stealth off", async () => {
+  const { stealth, quiet } = setup();
+  const [t1, t2] = [page("t1"), page("t2")];
+  await stealth.set("c1", true, [t1]);
+  quiet.problem = "Brave changed";
+  assert.strictEqual(stealth.covers(t1), false);
+  await assert.rejects(stealth.apply("c1", t1), GAVE_UP, "a tab it already has");
+  await assert.rejects(stealth.apply("c1", t2), GAVE_UP, "and a new one");
+  await stealth.apply("c2", page("t3")); // never asked for stealth
+  await stealth.set("c1", false, [t1]);
+  await stealth.apply("c1", t1);
+});
+
+test("where the broker's setting has it on, that goes for a session that never chose too", async () => {
   const { stealth, quiet } = setup({ defaultOn: true });
   quiet.problem = "Brave changed";
-  assert.strictEqual(stealth.covers(page("t1")), false);
-  assert.strictEqual(stealth.problem, "Brave changed");
+  await assert.rejects(stealth.apply("c1", page("t1")), GAVE_UP);
+  await stealth.set("c1", false, []);
+  await stealth.apply("c1", page("t1"));
+});
+
+test("stealth can't be turned on after quiet mode gave up: an error, and the session goes on as it was", async () => {
+  const { calls, stealth, quiet } = setup();
+  quiet.problem = "Brave changed";
+  await assert.rejects(stealth.set("c1", true, [page("t1")]), GAVE_UP);
+  await stealth.apply("c1", page("t1"));
+  assert.deepStrictEqual(calls, []);
+});
+
+test("quiet mode gives up while a tab is being switched on: an error, not \"on\"", async () => {
+  const { stealth, quiet } = setup();
+  quiet.set = async () => { quiet.problem = "Brave changed"; };
+  await assert.rejects(stealth.set("c1", true, [page("t1")]), GAVE_UP);
 });
 
 test("forget() drops a session's choice", async () => {

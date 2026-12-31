@@ -12,7 +12,7 @@ Upgrading from v0.6.x: `git pull`. In broker mode (the Windows default), then ru
 - **New setting `BROWSER_RELAY_STEALTH=true`**: every session starts with stealth on.
 - **What it costs:** a stealthed tab has no console messages (`o11y_get-console-messages` says so), and input takes longer. That is why it is off by default.
 - Two public bot tests that call the relay a bot without stealth say "human" with it. What it does not cover, such as your IP address and what your AI does on the site, is in the [Stealth model](docs/REFERENCE.md#stealth-model), rewritten. Its old advice about TLS was wrong: the handshake is Brave's own.
-- `test/stealth.test.js` compares a stealthed tab with an ordinary Brave, so an update of Brave or Playwright can't quietly undo this.
+- **An automatic check.** `test/stealth.test.js` compares a stealthed tab with an ordinary Brave, and GitHub runs it with the newest Brave every week and on every change to the code behind it. If an update of Brave breaks stealth on your computer before that, a session with stealth on gets an error instead of a tab that only looks stealthed.
 
 ## v0.6.1 — dependency security updates
 
