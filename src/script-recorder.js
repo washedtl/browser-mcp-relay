@@ -253,6 +253,7 @@ class ScriptRecorder {
       scripts: new Scripts(),
       breakpoints: {}, // function → id
       calls: {}, // see called()
+      stops: 0,
       frameId: kind === "iframe" ? [...this.manager._page.delegate._sessions].find(([, s]) => s._client === session)?.[0] : undefined,
     };
     const onScript = (e) => {
@@ -334,6 +335,7 @@ class ScriptRecorder {
   }
 
   async paused(t, { callFrames: [frame] }) {
+    t.stops++;
     const script = t.scripts.get(frame?.location.scriptId);
     if (this.targets.get(t.session) === t && script?.url === startOf(t)) await this.armNow(t, script.contextId);
     await t.session.send("Debugger.resume").catch(() => {});
@@ -342,14 +344,15 @@ class ScriptRecorder {
   /**
    * An iframe that begins to load while its process is stopped stays empty in
    * Brave, also when its answer comes long after, until another stop there has
-   * ended. So one that is empty still gets a short stop. Not the others: a stop
+   * ended. So one that is empty still gets a short stop, and only one, as a stop
    * can lose messages. During a stop this does nothing, hence the next try.
    */
   async wake(t, contextId) {
     for (let ms = WAKE_MS; this.targets.get(t.session) === t; ms *= 1.5) {
       await delay(ms, undefined, { ref: false });
+      const { stops } = t;
       const { result } = await t.session.send("Runtime.evaluate", { expression: ours(`if (${NOTES}.empty()) { debugger; true; }`), contextId });
-      if (!result.value) return;
+      if (!result.value || t.stops > stops) return;
     }
   }
 

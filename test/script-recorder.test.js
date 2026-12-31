@@ -142,6 +142,10 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     site = http.createServer(async (req, res) => {
       const { pathname, searchParams } = new URL(req.url, "http://x");
       if (searchParams.has("late")) await new Promise((r) => setTimeout(r, searchParams.get("late")));
+      if (pathname === "/headers") { // and the rest later
+        res.writeHead(200, { "content-type": "text/html" }).flushHeaders();
+        return setTimeout(() => res.end("<!doctype html><p>text</p>"), 1500);
+      }
       const send = (type, body) => { res.writeHead(200, { "content-type": type }); res.end(body); };
       if (pathname === "/bot.js") return send("text/javascript", BOT_JS);
       if (pathname === "/worker.js") return send("text/javascript", "function inWorker() { return navigator.userAgent; } inWorker(); new Date().getTimezoneOffset();");
@@ -428,6 +432,21 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
       }, [`${base}/quiet`, `${other}/ping`, ms]);
     }
     assert.strictEqual(stops, 0);
+  });
+
+  test("an iframe that is empty for long, as its server is slow, is stopped once and not again and again", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/quiet`);
+    const [session] = sessionsOf(ctx.page);
+    let stops = 0;
+    session.on("Debugger.paused", () => stops++);
+    await ctx.page.evaluate((src) => new Promise((resolve) => {
+      const f = document.createElement("iframe");
+      f.src = src;
+      f.onload = resolve;
+      document.body.append(f);
+    }), `${base}/headers`);
+    assert.strictEqual(stops, 1);
   });
 
   test("when the iframe through which a page is being watched is removed meanwhile, the page's own first script is still seen", async () => {
