@@ -80,22 +80,32 @@ function collect(reads) {
  * on without stopping.
  *   own    the number of the session that made this notebook and sets breakpoints
  *   secret what one of our notebooks says to another, and no page can know
- *   names  of our own scripts
- * Runs as source text, like collect(), and before the site's first script: what
- * it needs later it takes along, as a site can replace all of it.
+ *   ours   what the names of our own scripts begin with
+ *   most   how often one function is called before Brave has to stop, see note()
+ *   functions  what collect() found
+ * Runs as source text, like collect(), and before the site's first script. A
+ * site can replace whatever the browser has, or have itself told when it is
+ * used: what is needed later is taken along here, and later code does without
+ * await, for…of and the like, which look things up.
  */
-function notebook(own, secret, names) {
+function notebook(own, secret, ours, most, functions) {
   const { apply, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf } = Reflect;
+  const { freeze } = Object;
   const { stringify } = JSON;
+  const { startsWith } = String.prototype;
   const BrowserError = Error;
   const BrowserPromise = Promise;
+  const { then } = BrowserPromise.prototype;
   const place = globalThis.parent ? location : new Date(); // Brave crashes at a worker's location before the worker has started
   const { toString, getYear = toString } = place;
   const property = (value) => ({ __proto__: null, value, configurable: true, writable: true });
   const theSites = property((_, sites) => sites);
   const enough = property(20);
-  let from; // the session listened to: those of one process each set a breakpoint of their own on the same function
+  /** Can be waited for without a look at Promise.prototype. */
+  const unseen = (promise) => defineProperty(promise, "constructor", property()) && defineProperty(promise, "then", property(then)) && promise;
+  let from; // the session listened to, see watched()
   let notes = { __proto__: null };
+  const calls = { __proto__: null };
   let some = false;
   let tell;
 
@@ -121,7 +131,7 @@ function notebook(own, secret, names) {
     const sites = callSites();
     for (let i = 0; i < sites.length; i++) {
       const name = apply(getScriptNameOrSourceURL, sites[i], []);
-      if (name === names[0] || name === names[1]) continue; // ours
+      if (name && apply(startsWith, name, [ours])) continue;
       const hash = apply(getScriptHash, sites[i], []);
       if (hash) return hash;
       const origin = name || apply(getEvalOrigin, sites[i], []);
@@ -135,49 +145,57 @@ function notebook(own, secret, names) {
     notes[key] = (notes[key] || 0) + 1;
     some = true;
     if (tell) tell();
+    calls[name] = (calls[name] || 0) + 1;
+    return calls[name] === most;
   };
   // An iframe of the same origin writes in the notebook of its parent, as a page may take the functions of one
   // it makes for that and remove it at once. The breakpoint on location.toString, which no page can replace,
   // runs in the parent and hands it over.
-  let parents = false;
   try {
     const { parent } = globalThis;
-    if (parent && parent !== globalThis) apply(parent.location.toString, parent.location, [secret, (its) => { write = its; parents = true; }]);
+    if (parent && parent !== globalThis) apply(parent.location.toString, parent.location, [secret, (its) => { write = its; }]);
   } catch {} // of another origin
 
   const take = () => {
+    tell = undefined;
     const all = stringify(notes);
     notes = { __proto__: null };
     some = false;
     return all;
   };
-  return {
+  return freeze({
+    /**
+     * The condition of each breakpoint. It is true, which stops the page, only
+     * in a loop without end: Node hears of the calls when the script is done
+     * or stopped, and then takes the breakpoint away.
+     */
     note(name, session, said, receive) {
-      if (session !== from) {
-        if (from === own || (from && session !== own)) return false;
-        from = session;
-      }
-      if (name) write(name);
-      else if (said === secret) receive(write);
+      if (!from || (!name && session === own)) from = session;
+      if (name) return session === from && write(name);
+      if (said === secret) receive(write);
       return false;
     },
-    /** Whether the breakpoints are set, by whichever session. */
+    /**
+     * Whether the breakpoints are set, by whichever session. Those of one
+     * process each set their own on the same functions: one of them counts,
+     * our own if it has done so.
+     */
     watched() {
       from = undefined;
       apply(getYear, place, []);
       return !!from;
     },
-    /** Whether it is all in the parent's. */
-    parents,
+    /** What to watch; last what watched() calls: when that is noted, the others are too. */
+    functions: { __proto__: null, ...functions, "": getYear },
+    url: globalThis.parent && location.href,
     /** What was noted since the last time: {"Navigator.webdriver\n<caller()>": times}, as JSON. */
     take,
     /** The same, as soon as there is something. */
-    async next() {
-      if (!some) await new BrowserPromise((resolve) => { tell = resolve; });
-      tell = undefined;
-      return take();
+    next() {
+      const noted = unseen(new BrowserPromise((resolve) => { if (some) resolve(); else tell = resolve; }));
+      return unseen(apply(then, noted, [take]));
     },
-  };
+  });
 }
 
 module.exports = { READS, collect, notebook };

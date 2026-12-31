@@ -15,6 +15,7 @@ function shorten({ pages, ...report }) {
   let left = MAX_RESULT_CHARS;
   const shown = pages.toReversed().map(({ url, scripts, ...rest }) => {
     const fits = [];
+    left -= JSON.stringify(rest).length;
     for (const s of scripts) {
       const row = { ...s, script: fitJson(s.script, MAX_URL_CHARS).text };
       left -= JSON.stringify(row).length;
@@ -50,10 +51,15 @@ module.exports = {
     const recorder = recorderOf(page);
     if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab; open the page, call this with action: "start", and reload the page');
     if (action === "stop") await recorder.stop();
-    if (action === "read") await recorder.readAll();
+    const silent = action === "read" && await recorder.readAll();
     const report = recorder.report();
-    const note = action === "start" ? "Recording starts with the next page: open or reload it now."
-      : report.pages.some((p) => p.watchedLate) && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory. In a new tab (tabs_new, then start, then open the page) all are.";
-    return { content: [{ type: "text", text: JSON.stringify({ ...shorten(report), ...(note && { note }) }) }] };
+    const has = (field) => action !== "start" && report.pages.some((p) => p[field]);
+    const notes = [
+      action === "start" && "Recording starts with the next page: open or reload it now.",
+      silent && `${silent} of the page's documents and workers gave no answer (a dialog is open, or their code is busy): what they checked lately is missing. Read again later.`,
+      has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. Against the first, use a new tab (broker mode: tabs_new, then start, then open the page).",
+      has("stoppedWatching") && "stoppedWatching: called over 10,000 times in the page, and left alone from then on: later calls, also by other scripts, are not in the log.",
+    ].filter(Boolean);
+    return { content: [{ type: "text", text: JSON.stringify({ ...shorten(report), ...(notes.length && { note: notes.join(" ") }) }) }] };
   },
 };

@@ -3,12 +3,12 @@
 // scripts_save.
 //
 // The recorder sets breakpoints on the browser's own functions (the getter of
-// navigator.webdriver, canvas.toDataURL, …: fingerprint-reads.js). They never
+// navigator.webdriver, canvas.toDataURL, …: fingerprint-reads.js). They don't
 // stop the page: the condition of each writes the call down in a notebook kept
-// in the page, and is false. The functions themselves stay as they are, and the
-// notebook is a constant whose name a page can't know or list, so a page that
-// looks finds nothing. Stopping at each call instead would lose the messages
-// (postMessage) that come in meanwhile, which captchas need.
+// in the page, and is false (but see called()). The functions themselves stay
+// as they are, and the notebook is a constant whose name a page can't know or
+// list, so a page that looks finds nothing. Stopping at each call instead would
+// lose the messages (postMessage) that come in meanwhile, which captchas need.
 //
 // It uses the CDP sessions Playwright has for the page, its cross-site iframes
 // and its workers (as network-recorder.js does). To be there first:
@@ -32,11 +32,9 @@ const { READS, collect, notebook } = require("./fingerprint-reads.js");
 const OWN = randomUUID();
 const START = `${OWN}/start`;
 const ASK = `${OWN}/ask`;
-const ours = (code) => `${code}\n//# sourceURL=${ASK}`;
-const NOTES = `_${OWN.replaceAll("-", "")}`;
-// what watched() calls comes last: when that is noted, the others are too
-const LIST = `({ ...(${collect})(${JSON.stringify(READS)}).functions, "": globalThis.parent ? location.toString : Date.prototype.getYear })`;
-const startScript = ({ kind, number }) => `const ${NOTES} = (${notebook})(${number}, "${NOTES}", ["${START}", "${ASK}"]);
+const ours = (code, name = ASK) => `${code}\n//# sourceURL=${name}`;
+const NOTES = `_${randomUUID().replaceAll("-", "")}`; // not to be told from the others, which a stack may show
+const startScript = ({ kind, number }) => `const ${NOTES} = (${notebook})(${number}, "${NOTES}", "${OWN}", ${2 * MAX_CALLS}, (${collect})(${JSON.stringify(READS)}).functions);
 ${kind === "worker" ? "" : `if (${kind === "page" ? "window === top" : "!frameElement"}) new MutationObserver((_, seen) => {
   seen.disconnect();
   for (let i = 0; i < 20 && !${NOTES}.watched(); i++) debugger; // again if a "go on" meant for the page before ends it
@@ -50,6 +48,7 @@ const WAIT_MS = 15_000;
 const READ_MS = 1_000;
 const ARM_MS = 3_000; // for as long, about, a page waits to start; what is not watched by then is a little later
 const AT_ONCE = 20; // breakpoints
+const MAX_CALLS = 10_000; // of one function in one page
 const LATER_MS = 1_000;
 
 const NO_URL = "(unknown: code without a URL, such as a setTimeout string, a javascript: link or what the relay itself runs in the page)";
@@ -87,10 +86,28 @@ function origin(scripts, script) {
   return from;
 }
 
+/** The scripts of one session: scriptId → describe(). */
+class Scripts extends Map {
+  byHash = new Map(); // hash → those that have it
+
+  add(script) {
+    this.set(script.scriptId, script);
+    if (!this.byHash.has(script.hash)) this.byHash.set(script.hash, []);
+    this.byHash.get(script.hash).push(script);
+    if (this.size <= MAX_SCRIPTS) return;
+    let old = script;
+    for (const s of this.values()) if (s.kind === "generated") { old = s; break; }
+    this.delete(old.scriptId);
+    const same = this.byHash.get(old.hash);
+    same.splice(same.indexOf(old), 1);
+    if (!same.length) this.byHash.delete(old.hash);
+  }
+}
+
 /** The script a notebook means with what its caller() gave. */
 function calledBy(scripts, by, contextId) {
   const generated = by.startsWith("@eval at "); // "@eval at f (eval at g (http://a/b.js:1:2), <anonymous>:3:4)"
-  const same = [...scripts.values()].filter((s) => s.hash === by || (s.name && (generated ? by.includes(`(${s.name}:`) : by === `@${s.name}`)));
+  const same = by.startsWith("@") ? [...scripts.values()].filter((s) => s.name && (generated ? by.includes(`(${s.name}:`) : by === `@${s.name}`)) : scripts.byHash.get(by) || [];
   const script = same.find((s) => s.contextId === contextId) || same[0];
   return script && generated ? { ...script, kind: "generated", madeBy: script.scriptId } : script;
 }
@@ -105,22 +122,28 @@ const kindOf = ({ isMain }) => (isMain ? "page" : isMain === undefined ? "worker
 /** Where a script runs: undefined for the page itself. */
 const placeOf = (manager, kind, script) => (kind !== "page" ? kind : script.frameId === manager._page.mainFrame()._id ? undefined : "iframe");
 
+const byNumber = new Map(); // number → target, of all recorded tabs: those with a process in common use each other's breakpoints
 let sessions = 0;
 
 class ScriptRecorder {
   constructor(page) {
     this.page = page;
     this.recording = false;
-    this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, unwatched}, the newest last
+    this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, stopped, unwatched, missed}, the newest last
     this.targets = new Map(); // session → target
     this.books = new Set(); // the notebooks of the documents and workers there are now
     this.queue = Promise.resolve();
     this.manager = networkRecorder(page).manager;
+    page.on("close", () => { for (const t of this.targets.values()) this.drop(t); });
     const { manager } = this;
-    const { addSession } = manager;
+    const { addSession, removeSession } = manager;
     manager.addSession = (session, workerFrame, isMain) => {
       if (this.recording) this.attachNew(session, kindOf({ isMain }));
       return addSession.call(manager, session, workerFrame, isMain);
+    };
+    manager.removeSession = (session) => {
+      this.ended(session);
+      return removeSession.call(manager, session);
     };
   }
 
@@ -148,7 +171,7 @@ class ScriptRecorder {
     await this.readAll();
     this.recording = false;
     const targets = [...this.targets.values()];
-    this.targets.clear();
+    for (const t of targets) this.drop(t);
     await Promise.all(targets.map((t) => within(WAIT_MS, inTurn(t.session, async () => {
       try {
         await t.session.send("Debugger.disable"); // takes the breakpoints with it
@@ -167,21 +190,40 @@ class ScriptRecorder {
   wholePage() { return this.recording && this.pages.at(-1).whole; }
 
   target(session, kind) {
-    const t = { session, kind, number: ++sessions, page: this.pages.at(-1), scripts: new Map() }; // scriptId → describe()
+    const t = {
+      session, kind, number: ++sessions, page: this.pages.at(-1),
+      scripts: new Scripts(),
+      breakpoints: {}, // function → id
+      calls: {}, // see called()
+      frameId: kind === "iframe" ? [...this.manager._page.delegate._sessions].find(([, s]) => s._client === session)?.[0] : undefined,
+    };
     const onScript = (e) => {
       const script = describe(e);
       if (script.url === START) this.documentStart(t, script);
-      else if (script.url.startsWith(OWN)) return; // what we ask the notebooks
-      t.scripts.set(e.scriptId, script);
-      if (t.scripts.size > MAX_SCRIPTS) t.scripts.delete(([...t.scripts.values()].find((s) => s.kind === "generated") || script).scriptId);
+      else if (script.url.startsWith(OWN)) return this.called(t, script.url);
+      t.scripts.add(script);
     };
     const onPaused = (e) => this.paused(t, e);
     session.on("Debugger.scriptParsed", onScript);
     session.on("Debugger.paused", onPaused);
     t.off = () => { session.off("Debugger.scriptParsed", onScript); session.off("Debugger.paused", onPaused); };
     this.targets.set(session, t);
+    byNumber.set(t.number, t);
     if (kind === "iframe") t.page.unwatched.add(t);
     return t;
+  }
+
+  drop(t) {
+    this.targets.delete(t.session);
+    byNumber.delete(t.number);
+  }
+
+  /** An iframe or a worker that is gone. */
+  ended(session) {
+    const t = this.targets.get(session);
+    if (!t) return;
+    this.drop(t);
+    if (t.page.unwatched.delete(t) && [...t.scripts.values()].some((s) => !s.isolated)) t.page.missed++; // it did run something
   }
 
   enable(t) {
@@ -196,6 +238,7 @@ class ScriptRecorder {
     this.enable(t).catch(() => {}); // gone already
     if (kind !== "worker") return;
     const made = session.send("Runtime.evaluate", { expression: startScript(t) });
+    made.catch(() => this.ended(session));
     const armed = within(ARM_MS, made.then(() => this.arm(t))).catch(() => {});
     const { send } = session;
     session.send = async (method, params) => {
@@ -209,14 +252,15 @@ class ScriptRecorder {
 
   /** Our script runs in a document or a worker, before any of the site's. */
   documentStart(t, { contextId, frameId }) {
-    t.frameId ??= t.kind === "page" ? this.manager._page.mainFrame()._id : frameId;
+    if (t.kind === "page") t.frameId ??= this.manager._page.mainFrame()._id;
     const top = frameId === t.frameId; // else a frame of the same site inside it
     if (top) {
       t.armed = undefined;
+      t.calls = {};
       t.page.unwatched.delete(t);
       if (t.kind === "page") {
         t.page = newPage("", true);
-        t.scripts = new Map();
+        t.scripts = new Scripts();
         this.pages = [...this.pages.filter((p) => p.scripts.size).slice(1 - MAX_PAGES), t.page];
       }
     }
@@ -224,35 +268,57 @@ class ScriptRecorder {
   }
 
   async paused(t, { callFrames: [frame] }) {
-    if (this.targets.get(t.session) === t && t.scripts.get(frame?.location.scriptId)?.url === START) await this.arm(t);
+    const script = t.scripts.get(frame?.location.scriptId);
+    if (this.targets.get(t.session) === t && script?.url === START) await this.arm(t, script.contextId);
     t.session.send("Debugger.resume").catch(() => {});
   }
 
-  /** Once for each document of the session's own frame; those of the same site inside it have the breakpoints too. */
-  arm(t) { return t.armed ??= within(WAIT_MS, this.setBreakpoints(t)).catch(() => {}); } // the tab may go on to another page meanwhile
-
-  /** For a document that doesn't have to stop, as it has the breakpoints of another session: that one can end before its own. */
-  async armLater(t) {
-    await delay(LATER_MS, undefined, { ref: false });
-    this.queue = this.queue.then(() => (this.targets.get(t.session) === t && !t.session._closed && !t.armed ? atEase(() => this.arm(t)) : undefined));
+  /**
+   * Brave tells of each condition it evaluates, as of any other script. When a
+   * page calls something without end that is more than Node can read, and all
+   * that goes through this process waits: such a function is left alone then.
+   */
+  called(t, url) {
+    t.calls[url] = (t.calls[url] || 0) + 1;
+    if (t.calls[url] !== MAX_CALLS) return;
+    const [, , number, name] = url.split("/");
+    const owner = byNumber.get(Number(number));
+    if (!owner) return;
+    owner.session.send("Debugger.removeBreakpoint", { breakpointId: owner.breakpoints[name] }).catch(() => {});
+    if (name) for (const { page } of [t, owner]) page.stopped.add(name);
   }
 
-  async setBreakpoints(t) {
+  /** Once for each document of the session's own frame; those of the same site inside it have the breakpoints too. */
+  arm(t, contextId, later) { return t.armed ??= within(WAIT_MS, this.setBreakpoints(t, contextId, later)).catch(() => {}); } // the tab may go on to another page meanwhile
+
+  /** For a document that doesn't have to stop, as it has the breakpoints of another session: that one can end before its own. */
+  async armLater(t, contextId) {
+    await delay(LATER_MS, undefined, { ref: false });
+    this.queue = this.queue.then(() => (this.targets.get(t.session) === t && !t.session._closed && !t.armed ? this.arm(t, contextId, true) : undefined));
+  }
+
+  /** With the list of any notebook: a function of the browser's is one in all documents of a process. `later`: nothing waits for it. */
+  async setBreakpoints(t, contextId, later) {
     const { session, page } = t;
-    const until = Date.now() + ARM_MS;
-    const evaluate = async (code) => (await session.send("Runtime.evaluate", { expression: ours(code) })).result.objectId;
+    const until = later ? Infinity : Date.now() + ARM_MS;
+    const evaluate = async (code, inContext = contextId) => (await session.send("Runtime.evaluate", { expression: ours(code), contextId: inContext })).result.objectId;
     // finds nothing, but frees memory first; sometimes Brave still holds the page before
-    if (t.kind === "page") await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("Object.create(null)") });
-    const { result } = await session.send("Runtime.getProperties", { objectId: await evaluate(LIST), ownProperties: true });
+    if (t.kind === "page" && !later) await session.send("Runtime.queryObjects", { prototypeObjectId: await evaluate("({ __proto__: null })") });
+    const { result } = await session.send("Runtime.getProperties", { objectId: await evaluate(`${NOTES}.functions`), ownProperties: true });
     const functions = result.filter((p) => p.value?.type === "function");
     const last = functions.pop();
     let set = 0;
     let refused;
-    const watch = ({ name, value: { objectId } }) => session.send("Debugger.setBreakpointOnFunctionCall", {
-      objectId, condition: ours(`typeof ${NOTES} === "object" && ${NOTES}.note(${JSON.stringify(name)}, ${t.number}${name ? "" : ", arguments[0], arguments[1]"})`),
-    }).then(() => { set++; }, (e) => { refused = e; }); // its page is gone, or a new Brave can't do this
-    while (functions.length && Date.now() < until) await Promise.all(functions.splice(0, AT_ONCE).map(watch));
+    const said = ", arguments.length === 2 && arguments[0], arguments.length === 2 && arguments[1]"; // see notebook()
+    const watch = async ({ name, value: { objectId } }) => page.stopped.has(name) || session.send("Debugger.setBreakpointOnFunctionCall", {
+      objectId, condition: ours(`typeof ${NOTES} === "object" && ${NOTES}.note(${JSON.stringify(name)}, ${t.number}${name ? "" : said})`, `${ASK}/${t.number}/${name}`),
+    }).then(({ breakpointId }) => { set++; t.breakpoints[name] = breakpointId; }, (e) => { refused = e; }); // its page is gone, or a new Brave can't do this
+    while (functions.length && Date.now() < until) {
+      if (later) await atEase(() => watch(functions.shift()));
+      else await Promise.all(functions.splice(0, AT_ONCE).map(watch));
+    }
     await watch(last);
+    await Promise.all([...this.books].filter((b) => b.t === t).map((b) => evaluate(`${NOTES}.watched()`, b.contextId).catch(() => {})));
     if (!set) page.refused = refused.message;
     if (functions.length) this.setLater(t, functions, watch);
   }
@@ -274,26 +340,29 @@ class ScriptRecorder {
     book.read = async (how) => this.add(book, JSON.parse(await ask(`${NOTES}.${how}()`)));
     this.books.add(book);
     try {
-      const [watched, parents, url] = await ask(`[${NOTES}.watched(), ${NOTES}.parents, globalThis.parent && location.href]`);
-      if (parents) return;
+      const [watched, url] = await ask(`[${NOTES}.watched(), ${NOTES}.url]`);
       if (top && t.kind === "page") page.url = address(url);
-      if (top && (watched || t.kind === "iframe")) this.armLater(t);
+      if ((top && watched) || t.kind === "iframe") this.armLater(t, book.contextId);
       while (this.targets.get(t.session) === t) await book.read("next");
     } catch { // the document, iframe or worker is gone
-      if (t.session._closed && this.targets.get(t.session) === t) this.targets.delete(t.session);
+      if (t.session._closed) this.ended(t.session);
     } finally {
       this.books.delete(book);
     }
   }
 
-  /** What the pages have noted up to now. */
-  readAll() { return Promise.all([...this.books].map((b) => within(READ_MS, b.read("take")).catch(() => {}))); } // busy, or gone
+  /** Adds what the pages have noted up to now; the number of those that gave no answer. */
+  async readAll() {
+    const books = await Promise.all([...this.books].map((b) => within(READ_MS, b.read("take")).then(() => null, () => b)));
+    return books.filter((b) => this.books.has(b)).length; // the others are gone
+  }
 
   add({ t, contextId, frameId, page, scripts, known }, notes) {
     for (const [key, calls] of Object.entries(notes)) {
       const [name, by] = key.split("\n");
       if (!known.has(by)) known.set(by, calledBy(scripts, by, contextId) || { kind: "generated", url: "", frameId });
       const script = known.get(by);
+      if (known.size > MAX_SCRIPTS) known.clear();
       if (!isSites(scripts, script)) continue;
 
       const from = origin(scripts, script);
@@ -309,7 +378,7 @@ class ScriptRecorder {
     }
   }
 
-  /** {recording, pages: [{url, scripts: [{script, in?, generated?, checks}], iframesNotWatched?, watchedLate?, notWatched?}]}, the scripts with the most kinds of checks first. */
+  /** {recording, pages: [{url, scripts: [{script, in?, generated?, checks}], iframesNotWatched?, watchedLate?, stoppedWatching?, notWatched?}]}, the scripts with the most kinds of checks first. */
   report() {
     const pages = this.pages.filter((p) => p.scripts.size || p === this.pages.at(-1));
     const kinds = (s) => Object.keys(s.checks).length;
@@ -318,15 +387,16 @@ class ScriptRecorder {
       pages: pages.map((p) => ({
         url: p.url,
         scripts: [...p.scripts.values()].sort((a, b) => kinds(b) - kinds(a)).map((s) => ({ script: s.script, ...(s.in && { in: s.in }), ...(s.made.size && { generated: s.made.size }), checks: s.checks })),
-        ...(p.unwatched.size && { iframesNotWatched: p.unwatched.size }),
+        ...(p.unwatched.size + p.missed && { iframesNotWatched: p.unwatched.size + p.missed }),
         ...(p.late.size && { watchedLate: [...p.late] }),
+        ...(p.stopped.size && { stoppedWatching: [...p.stopped] }),
         ...(p.refused && { notWatched: p.refused }),
       })),
     };
   }
 }
 
-const newPage = (url, whole) => ({ url: address(url), whole, scripts: new Map(), late: new Set(), unwatched: new Set() });
+const newPage = (url, whole) => ({ url: address(url), whole, scripts: new Map(), late: new Set(), stopped: new Set(), unwatched: new Set(), missed: 0 });
 
 const recorders = new WeakMap(); // page → ScriptRecorder
 

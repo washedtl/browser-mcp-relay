@@ -39,7 +39,7 @@ module.exports = {
     if (there.length) return errorResult(`scripts_save: ${folder} is not empty; name a new folder`);
 
     const rows = new Map(); // what makes a script the same as another → its row in the index
-    const until = Date.now() + waitMs;
+    const until = Date.now() + waitMs * 0.9; // so that what is being written then gets done
     const save = (session) => withScripts(page, session, async (scripts) => {
       const rowOf = new Map(); // scriptId → row
       const queue = [];
@@ -53,23 +53,25 @@ module.exports = {
         }
         rowOf.set(s.scriptId, row);
       }
+      let error;
       await Promise.all(Array.from({ length: PARALLEL }, async () => {
-        for (let next = queue.shift(); next && Date.now() < until; next = queue.shift()) {
-          const [{ scriptId }, row] = next;
+        while (queue.length && !error && Date.now() < until) {
+          const [{ scriptId }, row] = queue.shift();
           const got = await session.send("Debugger.getScriptSource", { scriptId }).catch(() => null); // no longer in memory
           if (!got) continue;
           const data = got.bytecode ? Buffer.from(got.bytecode, "base64") : Buffer.from(got.scriptSource);
-          await writeExclusive(path.join(folder, row.file), data);
-          row.bytes = data.length;
+          await writeExclusive(path.join(folder, row.file), data).then((file) => { row.file = path.basename(file); row.bytes = data.length; }, (e) => { error = e; });
         }
       }));
+      if (error) throw error;
+      if (queue.length) throw new Error(`${queue.length} scripts left when the time was up`);
     });
     let failed;
     const sessions = sessionsOf(page);
     const saved = await Promise.all(sessions.map((s) => within(waitMs, save(s)).then(() => true, (e) => { failed ||= e; return false; })));
-    if (!saved.includes(true)) return errorResult(`scripts_save: nothing saved: ${failed.message}`);
-
     const index = [...rows.values()].filter((r) => r.bytes !== undefined).map((r) => ({ ...r, madeBy: r.madeBy?.bytes === undefined ? undefined : r.madeBy.file }));
+    if (!index.length && !saved.includes(true)) return errorResult(`scripts_save: nothing saved: ${failed.message}`);
+
     await writeExclusive(path.join(folder, "index.json"), `[\n${index.map((r) => JSON.stringify(r)).join(",\n")}\n]\n`);
     const kinds = {};
     for (const r of index) kinds[r.kind] = (kinds[r.kind] || 0) + 1;
