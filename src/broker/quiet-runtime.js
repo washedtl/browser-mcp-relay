@@ -27,11 +27,17 @@
 //
 // What a quiet tab loses: console messages and uncaught page errors.
 // Everything else Playwright does needs only the contexts, except
-// page.setContent, which waits for one console line of its own: _setContent.
+// page.setContent, which waits for one console line of its own (_setContent),
+// and exposed functions, whose binding Brave puts in new documents only with
+// the domain on (_tell).
 //
 // A tab's frames and workers follow it, and a popup starts as its opener is.
 // Service workers belong to no tab and nothing here reads their console, so
 // they are always quiet.
+//
+// Playwright's own names in the page are replaced in every tab, quiet or not:
+// a function exposed before stealth_apply has to be found under the same name
+// after it.
 
 "use strict";
 
@@ -43,15 +49,26 @@ const SET_TIMEOUT_MS = 5000;
 const WORKER_TYPES = new Set(["worker", "shared_worker", "service_worker"]);
 
 // Playwright's scripts look up and define names of their own in the page's
-// world (globalThis.__pwClock, the __playwright_mark_target__ event): a quiet
-// tab gets them under names no page can know. Only script text is rewritten.
+// world (globalThis.__pwClock, the __playwright_mark_target__ event): the page
+// gets them under names it can't know. Only script text is rewritten, and what
+// Playwright passes to a script of its own (see _maskCall).
 const SCRIPT_PARAM = Object.freeze({
   "Runtime.evaluate": "expression",
   "Runtime.callFunctionOn": "functionDeclaration",
   "Page.addScriptToEvaluateOnNewDocument": "source",
   "Runtime.addBinding": "name",
+  "Runtime.removeBinding": "name",
 });
-const OWN_NAMES_RE = /__(?:pw|playwright)/g;
+const OWN_NAMES_RE = /__(?:pw(?=[A-Z_])|playwright)/g; // not a page's own __pwaSomething
+const UTILITY_CALL_RE = /utilityScript\.evaluate/;
+// Before a hover Playwright's script starts to listen for the first mousemove
+// and checks that it hits the element; that is now the first point of a path
+// that only ends there (human-input.js), and Playwright would scroll and try
+// again. Listening as for a tap, it hears nothing and is satisfied; that
+// nothing covers the element it has checked before that.
+const HIT_TARGET_FN = "setupHitTargetInterceptor";
+const HOVER_ARG = '{"k":"actionType","v":"hover"}';
+const TAP_ARG = '{"k":"actionType","v":"tap"}';
 // page.setContent's script prints this, and Playwright waits to hear it.
 const SET_CONTENT_RE = /--playwright--set--content--[^"]+?--\d+--/;
 
@@ -94,6 +111,7 @@ class QuietRuntime {
     if (tab === targetId && openerTab && this._on.has(openerTab) && !this._on.has(tab)) this._on.set(tab, this._on.get(openerTab));
     const s = {
       id: sessionId,
+      parentId: parentSessionId,
       targetId,
       type,
       tab, // targetId of the tab this frame or worker belongs to
@@ -101,7 +119,7 @@ class QuietRuntime {
       enabled: false, // the client asked for the Runtime domain
       real: false, // it is on in Brave
       worlds: new Set(), // isolated worlds every new document gets
-      bindings: new Map(), // name → params: Runtime.disable forgets them
+      bindings: new Map(), // name → params as Brave got them: Runtime.disable forgets them
       contexts: new Map(), // ids the client knows → frameId
       documents: new Map(), // frameId → a token per document, so late answers about an old one are dropped
     };
@@ -109,11 +127,14 @@ class QuietRuntime {
     this._sessions.set(sessionId, s);
   }
 
+  /** @returns {string[]} the sessions opened through it: they are gone too, which Brave doesn't say */
   detached(sessionId) {
     const s = this._sessions.get(sessionId);
-    if (!s) return;
+    if (!s) return [];
     this._sessions.delete(sessionId);
-    if (![...this._sessions.values()].some((o) => o.tab === s.tab)) this._on.delete(s.tab);
+    const others = [...this._sessions.values()];
+    if (!others.some((o) => o.tab === s.tab)) this._on.delete(s.tab);
+    return others.filter((o) => o.parentId === sessionId).map((o) => o.id);
   }
 
   /** Brave is gone, with every session and tab. */
@@ -147,7 +168,7 @@ class QuietRuntime {
   command(msg) {
     const s = this._sessions.get(msg.sessionId);
     if (!s) return { msg };
-    const p = msg.params || {};
+    const p = this._maskScript(msg.method, msg.params || {});
     switch (msg.method) {
       case "Page.addScriptToEvaluateOnNewDocument":
         if (p.worldName) s.worlds.add(p.worldName);
@@ -173,11 +194,33 @@ class QuietRuntime {
         break;
       case "Runtime.callFunctionOn":
         if (s.quiet && s.enabled) this._setContent(s, p);
-        break;
+        return { msg: { ...msg, params: this._maskCall(p, s.quiet) } };
     }
-    const script = s.quiet && SCRIPT_PARAM[msg.method];
-    if (!script || typeof p[script] !== "string") return { msg };
-    return { msg: { ...msg, params: { ...p, [script]: p[script].replace(OWN_NAMES_RE, (name) => this._masks[name]) } } };
+    return { msg: msg.params ? { ...msg, params: p } : msg };
+  }
+
+  _mask(text) {
+    return text.replace(OWN_NAMES_RE, (name) => this._masks[name]);
+  }
+
+  _maskScript(method, p) {
+    const script = SCRIPT_PARAM[method];
+    return script && typeof p[script] === "string" ? { ...p, [script]: this._mask(p[script]) } : p;
+  }
+
+  /**
+   * Playwright calls a function in a page through its utility script, and the
+   * source to run is an argument, the first string among them. One that uses
+   * Playwright's names is Playwright's own, and its other arguments may hold
+   * such a name (a binding's result); other people's arguments are text we
+   * have no business in.
+   */
+  _maskCall(p, quiet) {
+    const source = UTILITY_CALL_RE.test(p.functionDeclaration) && (p.arguments || []).find((a) => a && typeof a.value === "string");
+    if (!source) return p;
+    if (source.value.search(OWN_NAMES_RE) !== -1) return { ...p, arguments: JSON.parse(this._mask(JSON.stringify(p.arguments))) };
+    if (quiet && source.value.includes(HIT_TARGET_FN)) return { ...p, arguments: JSON.parse(JSON.stringify(p.arguments).replace(HOVER_ARG, TAP_ARG)) };
+    return p;
   }
 
   /** Playwright starts waiting for the new document's load when it hears the line: say it before the script runs. */
@@ -207,7 +250,7 @@ class QuietRuntime {
     switch (msg.method) {
       case "Runtime.executionContextCreated": {
         const { id, auxData } = p.context;
-        if (s.contexts.has(id)) return false; // enabled again after quiet: Brave announces them all again
+        if (s.contexts.has(id)) return false; // turned quiet just now: ours was first
         s.contexts.set(id, auxData && auxData.frameId);
         return true;
       }
@@ -218,7 +261,10 @@ class QuietRuntime {
         s.contexts.clear();
         return true;
       case "Runtime.bindingCalled":
-        for (const [name, mask] of Object.entries(this._masks)) p.name = p.name.replace(mask, name);
+        for (const [name, mask] of Object.entries(this._masks)) {
+          p.name = p.name.replaceAll(mask, name);
+          p.payload = p.payload.replaceAll(mask, name);
+        }
         return true;
     }
     if (!s.quiet || !s.enabled) return true;
@@ -265,7 +311,11 @@ class QuietRuntime {
     s.quiet = quiet;
     if (!s.enabled) return;
     if (!quiet) {
+      // Brave announces everything again. A page that loads right now may use
+      // the ids of the last one, so ours are taken back first.
+      s.contexts.clear();
       s.documents.clear();
+      this._emit(s.id, "Runtime.executionContextsCleared", {});
       s.real = true;
       await this._call("Runtime.enable", {}, s.id);
       return;
@@ -346,6 +396,8 @@ class QuietRuntime {
   _tell(s, id, frameId, name = "", isDefault = true) {
     if (s.contexts.has(id)) return;
     s.contexts.set(id, frameId);
+    // with the domain closed Brave doesn't put them in a new document's window
+    if (isDefault) for (const p of s.bindings.values()) this._call("Runtime.addBinding", p, s.id);
     const context = { id, origin: "", name, uniqueId: `${s.id}.${id}` };
     if (frameId) context.auxData = { isDefault, type: isDefault ? "default" : "isolated", frameId };
     this._emit(s.id, "Runtime.executionContextCreated", { context });

@@ -675,6 +675,17 @@ test("quiet: a relaunched Brave starts clean; a detached session is forgotten", 
   assert.strictEqual(proxy.quiet.isQuiet(s2), false);
 });
 
+test("a frame's session that goes away takes its workers' sessions along: Brave doesn't announce those", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { quiet: true });
+  const frame = await page({ targetId: "F", type: "iframe" });
+  const worker = (await client.send("Fake.autoAttach", { targetInfo: { targetId: "W", type: "worker" } }, frame)).result.sessionId;
+  assert.strictEqual(proxy.quiet.isQuiet(worker), true);
+  await client.send("Target.detachFromTarget", { sessionId: frame });
+  await until(() => !proxy.quiet.isQuiet(worker), 3000, "the worker's session to be forgotten");
+  assert.match((await client.send("Runtime.evaluate", { expression: "1" }, worker)).error.message, /not found/);
+  assert.ok(fake.sent("Runtime.evaluate").every((m) => m.sessionId !== worker || m.params.expression !== "1"));
+});
+
 test("quiet: a client that leaves takes its sessions with it", async (t) => {
   const { proxy, client, page } = await withPageSession(t);
   proxy.quiet.set("T1", true);

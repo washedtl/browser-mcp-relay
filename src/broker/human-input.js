@@ -13,6 +13,8 @@
 //   filled text     typed key by key, up to MAX_TYPED characters; longer or
 //                   multi-line text arrives in one go, as a paste does
 //   wheel           notches of 100 px (several at once for a long way)
+// A long run of keys or moves (keyboard.type, mouse.move with steps) goes on
+// at the client's pace after RUN_MS: tools have time limits.
 // Drags (moves with a button down), touch and IME input are only kept in
 // order. The page sees the same end result: positions (to the nearest whole
 // pixel), distances and text are the client's.
@@ -27,6 +29,8 @@ const MAX_NOTCHES = 40;
 const MAX_TYPED = 80;
 // Tools give a fill 5-10 s: all of a text's keys fit in about this.
 const TYPING_BUDGET_MS = 2500;
+const RUN_MS = 2500;
+const PAUSE_MS = 300; // a run ends when nothing more of it comes for this long
 
 /** Printable US keys: character → {code, keyCode, shift}. */
 const KEYS = new Map();
@@ -66,7 +70,7 @@ class HumanInput {
    */
   handle(msg, { forward, answer }) {
     let s = this._sessions.get(msg.sessionId);
-    if (!s) this._sessions.set(msg.sessionId, (s = { id: msg.sessionId, tail: Promise.resolve(), x: null, y: null, pressedAt: 0, keyDownAt: 0, keyUpAt: 0 }));
+    if (!s) this._sessions.set(msg.sessionId, (s = { id: msg.sessionId, tail: Promise.resolve(), x: null, y: null, pressedAt: 0, keyDownAt: 0, keyUpAt: 0, keys: { from: 0, last: -Infinity }, moves: { from: 0, last: -Infinity } }));
     s.tail = s.tail.then(async () => {
       const params = await this._prepare(s, msg).catch(() => msg.params);
       if (params === null) answer({});
@@ -91,24 +95,38 @@ class HumanInput {
     return this._wait(Math.max(0, since + ms - this._now()));
   }
 
+  /** Is this one still at a person's pace? run: the session's keys or its moves. */
+  _paced(run) {
+    const now = this._now();
+    if (now - run.last > PAUSE_MS) run.from = now;
+    return now - run.from < RUN_MS;
+  }
+
   /** What leads up to the client's command. Its params as they should be sent, or null when it has been carried out. */
   async _prepare(s, { method, params: p }) {
     if (method === "Input.insertText") return (await this._type(s, p.text)) ? null : p;
     if (method === "Input.dispatchKeyEvent") {
+      const paced = this._paced(s.keys);
       if (p.type === "keyUp") {
-        await this._until(s.keyDownAt, this._between(35, 90));
+        if (paced) await this._until(s.keyDownAt, this._between(35, 90));
         s.keyUpAt = this._now();
       } else if (p.type !== "char") {
-        await this._until(s.keyUpAt, this._between(15, 45));
+        if (paced) await this._until(s.keyUpAt, this._between(15, 45));
         s.keyDownAt = this._now();
       }
+      s.keys.last = this._now();
       return p;
     }
     if (method !== "Input.dispatchMouseEvent") return p;
-    const at = { ...p, x: Math.round(p.x), y: Math.round(p.y) };
+    // half pixels go down, as an element's far edge isn't part of it
+    const at = { ...p, x: -Math.round(-p.x), y: -Math.round(-p.y) };
     if (p.type === "mouseWheel") return this._wheel(s, at);
-    if (p.type === "mouseMoved" && !p.buttons) await this._path(s, at);
+    if (p.type === "mouseMoved" && !p.buttons) {
+      if (this._paced(s.moves)) await this._path(s, at);
+      s.moves.last = this._now();
+    }
     if (p.type === "mousePressed") {
+      s.moves.last = -Infinity;
       await this._wait(this._between(25, 80));
       s.pressedAt = this._now();
     }

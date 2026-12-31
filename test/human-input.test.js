@@ -24,7 +24,7 @@ function setup({ random = Math.random } = {}) {
     answer: (result) => { answers.push(result); resolve("answered"); },
   }));
   const mouse = (type, x, y, extra = {}) => handle("Input.dispatchMouseEvent", { type, x, y, button: "none", buttons: 0, modifiers: 0, ...extra });
-  return { input, sent, waits, answers, handle, mouse, clock: () => clock };
+  return { input, sent, waits, answers, handle, mouse, clock: () => clock, pass: (ms) => { clock += ms; } };
 }
 const types = (sent) => sent.map((m) => m.params.type);
 
@@ -230,4 +230,43 @@ test("a command without params is Brave's to refuse: sent on as it came", async 
   assert.strictEqual(await h.handle("Input.dispatchMouseEvent", undefined), "forwarded");
   assert.strictEqual(await h.handle("Input.insertText", undefined), "forwarded");
   assert.deepStrictEqual(h.sent.map((m) => m.params), [undefined, undefined]);
+});
+
+test("a click lands inside an element of one pixel: half pixels go down, as its edge does", async () => {
+  const h = setup();
+  await h.mouse("mousePressed", 300.5, 20.5);
+  await h.mouse("mouseReleased", 300.7, 0);
+  assert.deepStrictEqual(h.sent.map((m) => [m.params.x, m.params.y]), [[300, 20], [301, 0]]);
+});
+
+/** keyboard.type(): the client sends each key after the answer to the one before. */
+async function type(h, n) {
+  const start = h.clock();
+  for (let i = 0; i < n; i++) for (const type of ["keyDown", "keyUp"]) await h.handle("Input.dispatchKeyEvent", { type, code: "KeyA", key: "a" });
+  return h.clock() - start;
+}
+
+test("a long run of keys has a person's pace for a few seconds, then the client's; after a pause it starts over", async () => {
+  const h = setup();
+  const short = await type(h, 10);
+  assert.ok(short >= 450, `${short} ms for 10 keys`);
+  assert.ok((await type(h, 1000)) < 3000);
+  assert.strictEqual(await type(h, 10), 0);
+  h.pass(1000);
+  assert.ok((await type(h, 10)) >= 450);
+});
+
+test("the same for a long run of moves (mouse.move with steps); every click is a new one", async () => {
+  const h = setup();
+  for (let i = 0; i < 200; i++) await h.mouse("mouseMoved", 100 + 5 * i, 300);
+  assert.ok(h.clock() < 4000, `${h.clock()} ms for 200 steps`);
+  assert.deepStrictEqual(h.sent.at(-1).params.x, 1095);
+  for (let i = 0; i < 20; i++) {
+    const from = h.sent.length;
+    const [x, next] = i % 2 ? [900, 100] : [100, 900];
+    await h.mouse("mousePressed", x, 300);
+    await h.mouse("mouseReleased", x, 300);
+    await h.mouse("mouseMoved", next, 300);
+    assert.ok(h.sent.length - from > 8, `click ${i}: ${h.sent.length - from} events`);
+  }
 });

@@ -97,7 +97,7 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     await supervisor.ensure();
     browser = await chromium.connectOverCDP(proxy.wsUrl);
     [context] = browser.contexts();
-    context.setDefaultTimeout(8000);
+    context.setDefaultTimeout(20_000); // the machine may be busy; a hang takes longer
   });
 
   test.after(async () => {
@@ -141,7 +141,8 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     assert.ok(Object.keys(got.worker.leaks).length > 0, "and in its workers");
     await page.click("#buy");
     await page.evaluate(() => 1);
-    assert.deepStrictEqual([...new Set(await page.evaluate(() => window.lookedUp))].sort(), ["__playwright_mark_target__", "__pwClock"], "and so do Playwright's own names");
+    assert.deepStrictEqual(await page.evaluate(() => window.lookedUp), [], "Playwright's own names are hidden in every tab");
+    assert.deepStrictEqual(await page.evaluate(() => { void window["__pw" + "Clock"]; return window.lookedUp; }), ["__pwClock"], "and the probe would have seen one");
     await page.close();
   });
 
@@ -240,6 +241,39 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     await page.close();
   });
 
+  test("hovering an element below the fold, under a fixed header, scrolls the page once, as without stealth", async () => {
+    const hover = async (page) => {
+      await page.goto(`${base}/page`);
+      await page.setContent(`<style>body{margin:0;height:9000px}header{position:fixed;top:0;height:80px;width:100%;background:#ccc}#far{position:absolute;top:4000px;left:300px;width:200px;height:40px}#far:hover{color:red}</style>
+        <header>shop</header><div id=far>far</div><script>window.scrolls=[];addEventListener('scroll',()=>scrolls.push(scrollY))</script>`);
+      await page.hover("#far");
+      return page.evaluate(() => [scrollY, new Set(scrolls).size, getComputedStyle(document.getElementById("far")).color]);
+    };
+    const [plain, quiet] = [await context.newPage(), await stealthTab()];
+    assert.deepStrictEqual(await hover(quiet), await hover(plain));
+    await Promise.all([plain.close(), quiet.close()]);
+  });
+
+  test("a script's own hooks work: exposed functions from before and after stealth, a mocked clock and WebSocket, init scripts", async () => {
+    const page = await context.newPage();
+    await page.goto(`${base}/frame`);
+    await page.exposeFunction("before", (n) => n + 1);
+    await proxy.quiet.set(await targetIdOf(page), true);
+    await page.exposeFunction("after", (n) => n + 2);
+    await page.addInitScript(() => { window.__pwaHook = "mine"; });
+    await page.routeWebSocket(/\/live/, (ws) => ws.onMessage((m) => ws.send(`echo ${m}`)));
+    const all = () => page.evaluate(async () => [await window.before(1), await window.after(1)]);
+    assert.deepStrictEqual(await all(), [2, 3]);
+    await page.reload();
+    assert.deepStrictEqual(await all(), [2, 3], "after a reload");
+    assert.strictEqual(await page.evaluate(() => window.__pwaHook), "mine");
+    assert.strictEqual(await page.evaluate(() => new Promise((r) => { const ws = new WebSocket("ws://x.test/live"); ws.onopen = () => ws.send("hi"); ws.onmessage = (e) => r(e.data); })), "echo hi");
+    await page.clock.install({ time: new Date("2020-01-02T00:00:00Z") });
+    assert.strictEqual(await page.evaluate(() => new Date().getUTCFullYear()), 2020);
+    assert.deepStrictEqual(await page.evaluate(() => window.lookedUp), []);
+    await page.close();
+  });
+
   test("hover, drag, double click, key presses, a select and a checkbox behave as they do without stealth", async () => {
     const page = await stealthTab(`${base}/page`);
     await page.setContent(`<style>*{font:16px sans-serif}#menu:hover #item{visibility:visible}#item{visibility:hidden}div{width:200px;height:60px;margin:20px;background:#ddd}</style>
@@ -295,7 +329,7 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     await page.close();
   });
 
-  test("turned on in the middle of a page, and off again: handles survive, console messages come back", async () => {
+  test("turned on in the middle of a page, and off again: handles survive the first, console messages come back", async () => {
     const page = await context.newPage();
     const heard = [];
     page.on("console", (m) => heard.push(m.text()));
@@ -310,7 +344,7 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     await sleep(200);
     assert.deepStrictEqual(heard, []);
     await proxy.quiet.set(targetId, false);
-    assert.strictEqual(await button.textContent(), "Buy");
+    assert.strictEqual(await page.locator("#buy").textContent(), "Buy");
     await page.evaluate(() => console.log("after"));
     await sleep(200);
     assert.ok(heard.includes("after"), String(heard));

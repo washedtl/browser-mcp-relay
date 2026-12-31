@@ -400,7 +400,7 @@ class CdpProxy {
   }
 
   _disown(sessionId) {
-    this.quiet.detached(sessionId);
+    for (const child of this.quiet.detached(sessionId)) this._disown(child);
     this._human.forget(sessionId);
     const c = this._owner.get(sessionId);
     if (c) c.sessions.delete(sessionId);

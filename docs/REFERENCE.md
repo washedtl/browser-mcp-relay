@@ -796,11 +796,12 @@ Two kinds of tab `stealth_apply` does not reach: the one `lighthouse_audit` open
 ### What it costs
 
 - **No console messages and no uncaught page errors** in a stealthed tab. Reading them is exactly what a page can notice. `o11y_get-console-messages` says so and tells how to get them back. Lighthouse's console-error audit finds nothing while `BROWSER_RELAY_STEALTH=true`.
-- **It is slower:** a click takes 0.2 to 1 second, a filled field up to about 2.5 seconds, a long scroll about 2 seconds.
+- **It is slower:** a click takes 0.2 to 1 second, a filled field up to about 2.5 seconds, a long scroll about 2 seconds. A long run of keys or moves in an `execute` script keeps that pace for 2.5 seconds and then goes on at full speed, so that it doesn't run into a time limit.
+- **Functions a script adds with `page.exposeFunction`** are there a few milliseconds after a new page's first scripts have run, not before them.
 
 ### How it works
 
-**Quiet tabs.** Playwright turns on Chrome's `Runtime` debugging domain in every page, frame and worker. From then on Brave serializes every console argument for it, and that runs the page's own code (a getter on an error's `stack`, `Error.prepareStackTrace`): a page that logs such an object sees that someone is listening. In a quiet tab the broker's CDP proxy keeps that command to itself, and tells Playwright what it needs to know (the ids of the page's script contexts) from commands a page can't feel. The names Playwright's scripts look up in the page are replaced with random ones. Service workers belong to no tab and no tool reads their console, so they are always quiet.
+**Quiet tabs.** Playwright turns on Chrome's `Runtime` debugging domain in every page, frame and worker. From then on Brave serializes every console argument for it, and that runs the page's own code (a getter on an error's `stack`, `Error.prepareStackTrace`): a page that logs such an object sees that someone is listening. In a quiet tab the broker's CDP proxy keeps that command to itself, and tells Playwright what it needs to know (the ids of the page's script contexts) from commands a page can't feel. The names Playwright's scripts look up in the page are replaced with random ones, in every tab. Service workers belong to no tab and no tool reads their console, so they are always quiet.
 
 If a Brave update ever makes this impossible, nobody goes on without stealth by accident: every tool call on a tab of a session that has stealth on returns an error that says why, until the session calls `stealth_apply` with `off: true`. Sessions without stealth are not affected.
 

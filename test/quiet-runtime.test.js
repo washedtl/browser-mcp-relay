@@ -33,7 +33,11 @@ function fakeRenderer({ objectId = (ctx) => `-85393.${ctx}.1` } = {}) {
     methods: () => sent.map((m) => m.method),
     async call(method, params, sessionId) {
       sent.push({ method, params, sessionId });
+      const reply = r.answer(method, params); // from the document that is there now, however late it arrives
       if (r.hold) await new Promise((res) => gates.push(res));
+      return reply;
+    },
+    answer(method, params) {
       switch (method) {
         case "Page.getFrameTree": {
           const [root, ...rest] = [...frames.entries()].map(([id, f]) => ({ frame: { id, parentId: f.parentId } }));
@@ -263,17 +267,16 @@ test("turned on mid-navigation: a context Brave had no time to announce is found
   assert.deepStrictEqual(h.created().map((c) => c.id), [h.renderer.main("T")]);
 });
 
-test("turned off: the domain opens for real and contexts the client knows are not announced twice", async () => {
+test("turned off: the made-up contexts are gone for the client, and it hears all of Brave's, also when a new page reuses their ids", async () => {
   const h = await quietPage();
   const known = h.created().map((c) => c.id);
   h.events.length = 0;
   h.quiet.set("T", false);
   await settle();
   assert.strictEqual(h.renderer.methods().filter((m) => m === "Runtime.enable").length, 1);
+  assert.deepStrictEqual(h.names(), ["Runtime.executionContextsCleared"]);
   for (const id of [...known, 555]) h.event("S", "Runtime.executionContextCreated", { context: { id, auxData: { frameId: "T" } } });
-  assert.deepStrictEqual(h.created().map((c) => c.id), [555]);
-  const msg = { id: 2, method: "Runtime.evaluate", params: { expression: "globalThis.__pwClock" }, sessionId: "S" };
-  assert.deepStrictEqual(h.quiet.command(msg), { msg }, "names are left alone again");
+  assert.deepStrictEqual(h.created().map((c) => c.id), [...known, 555]);
 });
 
 test("a session that never asked for Runtime gets no context events, and turning quiet off opens nothing for it", async () => {
@@ -353,6 +356,15 @@ test("defaultOn: every tab is quiet unless it is turned off", () => {
   assert.deepStrictEqual([h.quiet.isQuiet("S"), h.quiet.isQuiet("O")], [true, false]);
 });
 
+test("a frame that goes away takes the sessions opened through it along (its workers)", () => {
+  const h = setup();
+  h.quiet.attached("S", page("T"));
+  h.quiet.attached("I", { targetId: "F", type: "iframe" }, "S");
+  h.quiet.attached("W", { targetId: "W1", type: "worker" }, "I");
+  assert.deepStrictEqual(h.quiet.detached("W2"), []);
+  assert.deepStrictEqual(h.quiet.detached("I"), ["W"]);
+});
+
 test("a worker's context is found from its global object", async () => {
   const h = setup();
   h.quiet.attached("S", page("T"));
@@ -400,6 +412,66 @@ test("quiet: Playwright's page.setContent waits for a console line it prints its
   h.events.length = 0;
   await h.command("S", "Runtime.callFunctionOn", params);
   assert.deepStrictEqual(h.events, [], "Brave reports it itself when the domain is open");
+});
+
+/** Playwright's call of a function in a page: the source is an argument of its utility script. */
+const evaluate = (source, ...args) => ({
+  functionDeclaration: "(utilityScript, ...args) => utilityScript.evaluate(...args)",
+  arguments: [{ objectId: "1.3.1" }, { value: true }, { value: true }, { value: source }, { value: args.length }, ...args.map((value) => ({ value }))],
+  objectId: "1.3.1",
+});
+
+test("names in a function's source are replaced too, and in its arguments when the source uses them; anyone else's text never is", async () => {
+  const h = await quietPage();
+  const call = async (...args) => (await h.command("S", "Runtime.callFunctionOn", evaluate(...args))).forwarded.params.arguments.map((a) => a.value);
+  const name = (await h.command("S", "Runtime.addBinding", { name: "__pwWebSocketBinding" })).forwarded.params.name;
+  const [, , , source, , arg] = await call("(a) => globalThis['__playwright__binding__controller__'].deliverBindingResult(a)", { o: [{ k: "name", v: "__pwWebSocketBinding" }] });
+  assert.ok(!/__pw|__playwright/.test(source), source);
+  assert.deepStrictEqual(arg, { o: [{ k: "name", v: name }] });
+  const mine = ["(t) => { window.__pwaHook = t; }", "how to use __playwright_run"];
+  assert.deepStrictEqual((await call(...mine)).filter((v) => typeof v === "string"), mine);
+});
+
+test("a binding call's payload names the binding: it comes back under its real name too", async () => {
+  const h = await quietPage();
+  const name = (await h.command("S", "Runtime.addBinding", { name: "__pwWebSocketBinding" })).forwarded.params.name;
+  h.event("S", "Runtime.bindingCalled", { name, payload: JSON.stringify({ name, seq: 1 }), executionContextId: 3 });
+  assert.deepStrictEqual(JSON.parse(h.events.at(-1).params.payload), { name: "__pwWebSocketBinding", seq: 1 });
+});
+
+test("the names are the same in a tab that isn't quiet: a function exposed before stealth_apply works after it", async () => {
+  const h = setup();
+  h.renderer.doc("T");
+  h.quiet.attached("S", page("T"));
+  await h.command("S", "Runtime.enable", {});
+  const add = async () => (await h.command("S", "Runtime.addBinding", { name: "__playwright__binding__" })).forwarded.params.name;
+  const before = await add();
+  assert.ok(!/playwright/.test(before), before);
+  await h.quiet.set("T", true);
+  assert.deepStrictEqual([...new Set(h.renderer.sent.filter((m) => m.method === "Runtime.addBinding").map((m) => m.params.name))], [before], "put back under the same name");
+  assert.strictEqual(await add(), before);
+  assert.strictEqual((await h.command("S", "Runtime.removeBinding", { name: "__playwright__binding__" })).forwarded.params.name, before);
+});
+
+test("quiet: a hover isn't judged by the first point of the pointer's path", async () => {
+  const setupCall = evaluate("([injected, node, { actionType, hitPoint, trial }]) => injected.setupHitTargetInterceptor(node, actionType, hitPoint, trial)",
+    { a: [{ h: 0 }, { h: 1 }, { o: [{ k: "actionType", v: "hover" }, { k: "hitPoint", v: { o: [{ k: "x", v: 5 }, { k: "y", v: 6 }], id: 3 } }, { k: "trial", v: { v: "false" } }], id: 2 }], id: 1 });
+  const h = await quietPage();
+  const sent = async (p) => JSON.stringify((await h.command("S", "Runtime.callFunctionOn", p)).forwarded.params);
+  assert.strictEqual(await sent(setupCall), JSON.stringify(setupCall).replace('"hover"', '"tap"'), "Playwright then listens to touches only");
+  h.quiet.set("T", false);
+  assert.strictEqual(await sent(setupCall), JSON.stringify(setupCall));
+});
+
+test("quiet: a new document gets the bindings again (Brave does that only with its Runtime domain on), before its contexts are announced", async () => {
+  const h = await quietPage();
+  await h.command("S", "Runtime.addBinding", { name: "report" });
+  const call = h.renderer.call;
+  const order = [];
+  h.renderer.call = (method, params, s) => { if (method === "Runtime.addBinding") order.push([params, h.created().filter((c) => c.auxData.isDefault).length]); return call(method, params, s); };
+  h.event("S", "Page.frameNavigated", { frame: h.renderer.doc("T") });
+  await settle();
+  assert.deepStrictEqual(order, [[{ name: "report" }, 1]], "once, while the client knows the old page's main context only");
 });
 
 test("two relays never use the same replacement names", async () => {
