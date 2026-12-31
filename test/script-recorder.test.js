@@ -19,7 +19,7 @@ const fingerprintLog = require("../src/own-tools/fingerprint-log.js");
 const scriptsSave = require("../src/own-tools/scripts-save.js");
 const scriptSearch = require("../src/own-tools/script-search.js");
 const { READS, collect } = require("../src/fingerprint-reads.js");
-const { sessionsOf, recorderOf } = require("../src/script-recorder.js");
+const { sessionsOf, recorderOf, heard } = require("../src/script-recorder.js");
 
 const WASM = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11];
 
@@ -686,6 +686,23 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     await ctx.page.goto(`${base}/check`);
     await until(() => ctx.page.workers().length === 1, "the next page's worker to start");
     await until(() => ctx.page.workers()[0].evaluate(() => navigator.userAgent), "it to answer");
+  });
+
+  test("what Brave had still to tell of a worker that was let go is not listened to", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/check`);
+    await until(() => ctx.page.workers().length === 1, "the worker");
+    const { session: worker } = [...recorderOf(ctx.page).targets.values()].find((t) => t.kind === "worker");
+    const parent = worker._parentSession;
+    const { send } = parent;
+    let answer;
+    parent.send = (method, params) => (method === "Target.detachFromTarget" ? new Promise((resolve) => { answer = () => resolve(send.call(parent, method, params)); }) : send.call(parent, method, params));
+    recorderOf(ctx.page).giveUp();
+    parent.send = send;
+    await recorderOf(ctx.page).stop(); // when it has ended
+    assert.strictEqual(heard(worker._sessionId, ""), false);
+    answer();
+    await until(() => heard(worker._sessionId, ""), "it to be forgotten");
   });
 
   test("so it is with workers that workers have made: all of them start, and the tools go on to answer in this tab", async () => {

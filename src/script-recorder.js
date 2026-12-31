@@ -142,6 +142,7 @@ const hearNoMore = (t) => bySession.get(t.session._sessionId) === t && bySession
 
 const byNumber = new Map(); // number → target, of all recorded tabs: those with a process in common use each other's breakpoints
 let sessions = 0;
+const DEAF = { recorder: { recording: false } };
 
 class ScriptRecorder {
   constructor(page) {
@@ -203,8 +204,10 @@ class ScriptRecorder {
   giveUp() {
     this.gaveUp = true;
     this.recording = false;
-    for (const { kind, session, off } of [...this.targets.values()].reverse()) { // a worker's own workers before it
-      off();
+    const letGo = new Map(); // session id → when Brave has done so
+    for (const t of [...this.targets.values()].reverse()) { // a worker's own workers before it
+      const { kind, session } = t;
+      t.off();
       if (kind !== "worker") {
         session.send("Debugger.disable").catch(() => {});
         continue;
@@ -213,10 +216,12 @@ class ScriptRecorder {
       // made go with it, of which Playwright would hear nothing, and wait for their answers for good.
       const id = session._sessionId;
       session.send("Runtime.runIfWaitingForDebugger").catch(() => {});
-      session._parentSession.send("Target.detachFromTarget", { sessionId: id }).catch(() => {});
+      letGo.set(id, session._parentSession.send("Target.detachFromTarget", { sessionId: id }).catch(() => {}));
       session.dispose();
       this.manager._page.removeWorker(id);
+      bySession.set(id, DEAF);
     }
+    Promise.all(letGo.values()).then(() => letGo.forEach((_, id) => bySession.delete(id))); // Brave answers after all it had still to tell
     this.stop().catch(() => {});
   }
 

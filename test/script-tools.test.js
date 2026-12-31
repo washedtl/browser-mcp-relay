@@ -15,6 +15,8 @@ const v8 = require("node:v8");
 const vm = require("node:vm");
 const fingerprintLog = require("../src/own-tools/fingerprint-log.js");
 const scriptsSave = require("../src/own-tools/scripts-save.js");
+const { scriptNobodyWants } = require("../src/broker/cdp-proxy.js");
+const { withScripts, LIMITS } = require("../src/script-recorder.js");
 
 /** A page with one session, which answers with what `answers` has for the method. */
 function fakePage(answers = {}) {
@@ -52,6 +54,20 @@ test("scripts_save: whatever a script's URL has in it, its file is in the folder
   const index = JSON.parse(fs.readFileSync(path.join(r.folder, "index.json"), "utf8"));
   assert.deepStrictEqual(index.map((e) => fs.readFileSync(path.join(r.folder, e.file), "utf8")), urls.map((_, i) => `// ${i}`));
   assert.ok(!JSON.stringify(index).includes("secret"));
+});
+
+test("of a page with too many scripts, the broker drops the messages about more of them; those for other sessions go on", async () => {
+  const { page, session } = fakePage({});
+  session._sessionId = "A1";
+  const message = (sessionId, more) => JSON.stringify({ method: "Debugger.scriptParsed", params: { ...parsed("1", 'http://a/"1.js'), ...more }, sessionId });
+  const dropped = [];
+  await assert.rejects(withScripts(page, session, () => {
+    for (let i = 0; i < LIMITS.MAX_LISTED + 2; i++) if (scriptNobodyWants(message("A1", { stackTrace: { callFrames: [{ url: '"sessionId":"B2"' }] } }))) dropped.push(i);
+    assert.strictEqual(scriptNobodyWants(message("B2")), false);
+    assert.strictEqual(scriptNobodyWants(JSON.stringify({ method: "Runtime.consoleAPICalled", params: { text: message("A1") }, sessionId: "A1" })), false);
+    return new Promise(() => {});
+  }), /too many scripts/);
+  assert.deepStrictEqual(dropped, [LIMITS.MAX_LISTED, LIMITS.MAX_LISTED + 1]);
 });
 
 test("scripts_save: a script that is gone is left out; a page that gives no answer is an error", async (t) => {

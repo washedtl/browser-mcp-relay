@@ -59,6 +59,7 @@ const { HumanInput } = require("./human-input.js");
 const { heard } = require("../script-recorder.js");
 
 const REDACTED = "<redacted>";
+const SCRIPT_PARSED = '{"method":"Debugger.scriptParsed","params":{"scriptId":"';
 
 // A shared Brave must not be closed or crashed by one of its clients
 // (Playwright's browser.close() on a connectOverCDP browser only disconnects;
@@ -125,6 +126,17 @@ function blockedInside(msg, depth = 0) {
     return `${SEND_TO_TARGET}: the wrapped message is not a CDP command (JSON with a method)`;
   }
   return blockedInside(inner, depth + 1);
+}
+
+/**
+ * A page can make hundreds of thousands of scripts, and Brave sends a message for each. They are told from their text,
+ * in a tenth of the time it takes to parse them: what is behind them in the pipe, for whichever session, waits.
+ */
+function scriptNobodyWants(text) {
+  if (!text.startsWith(SCRIPT_PARSED)) return false;
+  const url = text.indexOf('"url":"', SCRIPT_PARSED.length) + 7;
+  const session = text.lastIndexOf('"sessionId":"') + 13;
+  return !heard(text.slice(session, text.indexOf('"', session)), text.slice(url, text.indexOf('"', url)));
 }
 
 class PipeConnection extends EventEmitter {
@@ -209,6 +221,7 @@ class PipeConnection extends EventEmitter {
       const text = Buffer.concat(this._chunks).toString("utf8");
       this._chunks = [];
       start = i + 1;
+      if (this.skips?.(text)) continue;
       let msg;
       try { msg = JSON.parse(text); } catch { continue; }
       this._onMessage(msg);
@@ -328,6 +341,7 @@ class CdpProxy {
     if (this._pipe && this._pipe !== pipe && !this._pipe.closed) this._onPipeClose();
     this._pipe = pipe;
     pipe.on("message", (m) => { if (this._pipe === pipe) this._fromBrowser(m); });
+    pipe.skips = scriptNobodyWants;
     pipe.on("close", () => { if (this._pipe === pipe) this._onPipeClose(); });
     if (pipe.closed) this._onPipeClose();
   }
@@ -501,7 +515,6 @@ class CdpProxy {
     }
     const client = this._owner.get(msg.sessionId);
     if (!client) return; // a session whose client already left
-    if (msg.method === "Debugger.scriptParsed" && !heard(msg.sessionId, msg.params.url)) return;
     if (msg.method === "Target.attachedToTarget" && msg.params && msg.params.sessionId) {
       this._own(msg.params.sessionId, client);
       this.quiet.attached(msg.params.sessionId, msg.params.targetInfo, msg.sessionId);
@@ -558,4 +571,4 @@ class CdpProxy {
   }
 }
 
-module.exports = { PipeConnection, CdpProxy, redact, redactCdpUrl, blockedInside, BLOCKED_CLIENT_METHODS, REDACTED };
+module.exports = { PipeConnection, CdpProxy, scriptNobodyWants, redact, redactCdpUrl, blockedInside, BLOCKED_CLIENT_METHODS, REDACTED };

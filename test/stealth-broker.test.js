@@ -17,7 +17,8 @@ const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
 
 const { braveAvailable, headfulRequested, makeProfileDir, removeProfile } = require("./fixtures/temp-brave.js");
 const { SocketClientTransport, testPipe, until } = require("./fixtures/broker-fakes.js");
-const { startBroker } = require("../src/broker/main.js");
+const { startBroker, goFirst } = require("../src/broker/main.js");
+const { CdpProxy } = require("../src/broker/cdp-proxy.js");
 const { keyFileFor, loadOrCreateKey } = require("../src/broker/pipe-server.js");
 
 const PROBE = fs.readFileSync(path.join(__dirname, "fixtures", "stealth-probe.js"));
@@ -65,6 +66,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
   const logs = [];
   let stealthed; // a session that never chose: the setting's stealth
   let plain; // a session that turned it off
+  let callsParsed = 0; // messages of Brave's about watched calls that went on into the broker
 
   const session = (name, hello = {}) => {
     const client = new Client({ name, version: "0" });
@@ -107,6 +109,12 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     const env = { LOCALAPPDATA: home, XDG_STATE_HOME: home, BROWSER_HEADLESS_ENABLE: headfulRequested() ? "false" : "true", BROWSER_RELAY_STEALTH: "true" };
     const keyFile = keyFileFor(env);
     pipe = testPipe("stealth");
+    const { _fromBrowser } = CdpProxy.prototype;
+    CdpProxy.prototype._fromBrowser = function (m) {
+      if (m.method === "Debugger.scriptParsed" && m.params.url.includes("/ask/")) callsParsed++;
+      return _fromBrowser.call(this, m);
+    };
+    goFirst(); // as the broker's own process does
     broker = await startBroker({ pipe, profileDir, env, keyFile, log: (m) => logs.push(m), deps: { cookieBridge: () => ({ braveReady: async () => {}, status: () => ({}) }) } });
     key = loadOrCreateKey(keyFile);
     [stealthed, plain] = [session("stealthed"), session("plain")];
@@ -212,7 +220,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
   });
 
   /** Runs `use` while another session calls all the time, none of whose calls may take long. */
-  async function besideOthers(t, use) {
+  async function besideOthers(t, use, limitMs = 10_000) {
     let slowest = 0;
     let done = false;
     const calls = (async () => {
@@ -230,7 +238,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       await calls;
     }
     t.diagnostic(`the slowest call took ${slowest} ms`);
-    assert.ok(slowest < 10_000, `${slowest} ms`); // without the limits 12 to 70 seconds; a busy computer takes 5
+    assert.ok(slowest < limitMs, `${slowest} ms`); // without the limits 12 to 70 seconds; a busy computer takes 5
   }
   const open = (tabId, page) => stealthed.call("navigation_go-to", { tabId, url: `${base}${page}`, includeSnapshot: false });
   const searchAndSave = async (tabId, page) => {
@@ -255,7 +263,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
         if (tabs === 1) await searchAndSave(tabId, page);
         await stealthed.call("tabs_close", { tabId });
       }));
-    }));
+    }, tabs === 1 ? 10_000 : 20_000)); // three at once take Brave itself 8 to 10 seconds on four processor threads
   }
 
   for (const page of ["/flood-workers", "/flood-calls"]) {
@@ -311,6 +319,10 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     await back.connect();
     await back.raw("navigation_go-to", { url: `${base}/`, includeSnapshot: false });
     assert.notDeepStrictEqual(await back.inPage("consoleLeaks()"), {}, "not the setting's, which is on");
+  });
+
+  test("Brave's messages look as the broker expects: those about watched calls were counted without being parsed", () => {
+    assert.strictEqual(callsParsed, 0);
   });
 
   test("quiet mode never gave up", () => {
