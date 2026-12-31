@@ -22,7 +22,7 @@ function shorten({ pages, ...report }) {
       if (left < 0) break;
       fits.push(row);
     }
-    return { url: fitJson(url, MAX_URL_CHARS).text, scripts: fits, ...rest, ...(fits.length < scripts.length && { notShown: `${scripts.length - fits.length} scripts with fewer checks` }) };
+    return { url: fitJson(url, MAX_URL_CHARS).text, scripts: fits, ...rest, ...(fits.length < scripts.length && { notShown: `${scripts.length - fits.length} of ${scripts.length} scripts, as the report would get too long` }) };
   });
   return { ...report, pages: shown.toReversed() };
 }

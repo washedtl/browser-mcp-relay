@@ -75,7 +75,9 @@ module.exports = {
     await writeExclusive(path.join(folder, "index.json"), `[\n${index.map((r) => JSON.stringify(r)).join(",\n")}\n]\n`);
     const kinds = {};
     for (const r of index) kinds[r.kind] = (kinds[r.kind] || 0) + 1;
+    const ended = recorderOf(page)?.endedHere();
     const notes = [
+      ended && `Workers or iframes of other sites that have ended, with their code: ${ended} (not in the folder; save while they run).`,
       !recorderOf(page)?.wholePage() && "Not recorded from the page's start: code that ran once may be missing, and what made which is not known. To have both, call fingerprint_log with action: \"start\", reload the page, and save to another folder.",
       saved.includes(false) && `${saved.filter((ok) => !ok).length} of ${sessions.length} frames and workers gave no answer, or not all: ${failed.message}`,
     ].filter(Boolean);

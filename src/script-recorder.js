@@ -72,31 +72,34 @@ async function atEase(work) {
 function describe(e) {
   const url = e.hasSourceURL ? e.embedderName : e.url; // a script can give itself a name
   const kind = e.scriptLanguage === "WebAssembly" ? "wasm" : !url ? "generated" : e.startLine || e.startColumn ? "inline" : "file";
+  const by = e.stackTrace?.callFrames[0]?.scriptId; // only told while the Debugger is on
   return {
     scriptId: e.scriptId, url: url || e.url, name: e.url, kind, startLine: e.startLine, startColumn: e.startColumn, hash: e.hash,
     contextId: e.executionContextId, frameId: e.executionContextAuxData?.frameId, isolated: e.executionContextAuxData?.type === "isolated", // an extension's, or Playwright's own
-    madeBy: e.stackTrace?.callFrames[0]?.scriptId, // only told while the Debugger is on
+    madeBy: by === e.scriptId ? undefined : by, // Brave says that of what the relay runs in a worker
   };
 }
 
-/** The file or inline script that generated code comes from; the code itself when nothing is known to have made it. */
-function origin(scripts, script) {
-  let from = script;
-  while (from?.madeBy && (from.kind === "generated" || from.kind === "wasm")) from = scripts.get(from.madeBy);
-  return from;
-}
-
-/** The scripts of one session: scriptId → describe(). */
+/**
+ * The scripts of one session: scriptId → describe(), and `origin`: the file or
+ * inline script that generated code comes from, or the code itself when nothing
+ * is known to have made it.
+ */
 class Scripts extends Map {
   byHash = new Map(); // hash → those that have it
 
   add(script) {
+    const made = script.madeBy && (script.kind === "generated" || script.kind === "wasm");
+    script.origin = made ? this.get(script.madeBy)?.origin : script; // what made it came before it
     this.set(script.scriptId, script);
     if (!this.byHash.has(script.hash)) this.byHash.set(script.hash, []);
     this.byHash.get(script.hash).push(script);
-    if (this.size <= MAX_SCRIPTS) return;
-    let old = script;
+  }
+
+  dropOldest() {
+    let old;
     for (const s of this.values()) if (s.kind === "generated") { old = s; break; }
+    old ||= [...this.values()].at(-1);
     this.delete(old.scriptId);
     const same = this.byHash.get(old.hash);
     same.splice(same.indexOf(old), 1);
@@ -113,9 +116,8 @@ function calledBy(scripts, by, contextId) {
 }
 
 /** Not ours, nor of an extension or Brave's ad blocker, which add code to the page from a world of their own. */
-function isSites(scripts, s) {
-  const from = origin(scripts, s);
-  return !s.isolated && !from?.isolated && !from?.url.startsWith(OWN);
+function isSites(s) {
+  return !s.isolated && !s.origin?.isolated && !s.origin?.url.startsWith(OWN);
 }
 
 const kindOf = ({ isMain }) => (isMain ? "page" : isMain === undefined ? "worker" : "iframe"); // Playwright gives no isMain for a worker
@@ -129,7 +131,7 @@ class ScriptRecorder {
   constructor(page) {
     this.page = page;
     this.recording = false;
-    this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, stopped, unwatched, missed}, the newest last
+    this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, stopped, unwatched, missed, ended}, the newest last
     this.targets = new Map(); // session → target
     this.books = new Set(); // the notebooks of the documents and workers there are now
     this.queue = Promise.resolve();
@@ -189,6 +191,9 @@ class ScriptRecorder {
   /** Whether the page open now is recorded from its start. */
   wholePage() { return this.recording && this.pages.at(-1).whole; }
 
+  /** How many workers and iframes of the page open now have ended, with their code. */
+  endedHere() { return this.recording ? this.pages.at(-1).ended : 0; }
+
   target(session, kind) {
     const t = {
       session, kind, number: ++sessions, page: this.pages.at(-1),
@@ -202,6 +207,7 @@ class ScriptRecorder {
       if (script.url === START) this.documentStart(t, script);
       else if (script.url.startsWith(OWN)) return this.called(t, script.url);
       t.scripts.add(script);
+      if (t.scripts.size > MAX_SCRIPTS) t.scripts.dropOldest();
     };
     const onPaused = (e) => this.paused(t, e);
     session.on("Debugger.scriptParsed", onScript);
@@ -223,7 +229,9 @@ class ScriptRecorder {
     const t = this.targets.get(session);
     if (!t) return;
     this.drop(t);
-    if (t.page.unwatched.delete(t) && [...t.scripts.values()].some((s) => !s.isolated)) t.page.missed++; // it did run something
+    const ran = [...t.scripts.values()].some(isSites);
+    if (t.page.unwatched.delete(t) && ran) t.page.missed++;
+    if (ran) t.page.ended++;
   }
 
   enable(t) {
@@ -364,9 +372,9 @@ class ScriptRecorder {
       if (!known.has(by)) known.set(by, calledBy(scripts, by, contextId) || { kind: "generated", url: "", frameId });
       const script = known.get(by);
       if (known.size > MAX_SCRIPTS) known.clear();
-      if (!isSites(scripts, script)) continue;
+      if (!isSites(script)) continue;
 
-      const from = origin(scripts, script);
+      const from = script.origin;
       const named = from?.kind === "file" || from?.kind === "inline";
       const label = named ? address(from.url).split("#")[0] + (from.kind === "inline" ? " (inline)" : "") : NO_URL;
       const generated = named && from !== script;
@@ -397,7 +405,7 @@ class ScriptRecorder {
   }
 }
 
-const newPage = (url, whole) => ({ url: address(url), whole, scripts: new Map(), late: new Set(), stopped: new Set(), unwatched: new Set(), missed: 0 });
+const newPage = (url, whole) => ({ url: address(url), whole, scripts: new Map(), late: new Set(), stopped: new Set(), unwatched: new Set(), missed: 0, ended: 0 });
 
 const recorders = new WeakMap(); // page → ScriptRecorder
 
@@ -419,12 +427,12 @@ async function startRecording(page, waitMs) {
 function withScripts(page, session, use) {
   const { manager } = networkRecorder(page);
   const kind = kindOf(manager._sessions.get(session));
-  const sites = (scripts) => [...scripts.values()].filter((s) => isSites(scripts, s)).map((s) => ({ ...s, in: placeOf(manager, kind, s) }));
+  const sites = (scripts) => [...scripts.values()].filter(isSites).map((s) => ({ ...s, in: placeOf(manager, kind, s) }));
   return inTurn(session, async () => {
     const recorded = recorderOf(page)?.scriptsOf(session);
     if (recorded) return use(sites(recorded));
-    const scripts = new Map();
-    const onScript = (e) => scripts.set(e.scriptId, describe(e));
+    const scripts = new Scripts();
+    const onScript = (e) => scripts.add(describe(e));
     const onPaused = () => session.send("Debugger.resume").catch(() => {}); // one that began before pauses were off
     session.on("Debugger.scriptParsed", onScript);
     session.on("Debugger.paused", onPaused);

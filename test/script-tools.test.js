@@ -118,6 +118,20 @@ test("scripts_save: when the time is up it writes no more, and the index has wha
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(outputDir, "index.json"), "utf8")).map((e) => e.file).sort(), files.sort());
 });
 
+test("scripts_save: a script that Brave says made itself, as of the relay's own in a worker, and 20,000 that each made the next", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-chain-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const madeBy = (id, by) => parsed(String(id), id === 1 ? "http://a/1.js" : "", { hash: "same", stackTrace: { callFrames: [{ scriptId: String(by) }] } });
+  const { page } = fakePage({
+    "Debugger.enable": (_, session) => { for (let id = 1; id <= 20_000; id++) session.emit("Debugger.scriptParsed", madeBy(id, id - 1)); session.emit("Debugger.scriptParsed", madeBy(20_001, 20_001)); return {}; },
+    "Debugger.getScriptSource": () => ({ scriptSource: "1" }),
+  });
+  const began = Date.now();
+  const r = await run(scriptsSave, { outputDir: path.join(tmp, "out") }, { page });
+  assert.ok(Date.now() - began < 2000, `it took ${Date.now() - began} ms, in which no session gets an answer`);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(r.folder, "index.json"), "utf8")).map((e) => [e.file, e.madeBy, e.copies]), [["001-1.js", undefined, undefined], ["002-generated.js", "001-1.js", 20_000]]);
+});
+
 test("fingerprint_log: a page that gives no answer is an error at once, and nothing is recorded there", async () => {
   const { page } = fakePage({ "Debugger.enable": () => new Promise(() => {}) });
   const started = Date.now();
@@ -230,5 +244,5 @@ test("fingerprint_log: a report over 30,000 characters keeps the newest page and
   assert.ok(text.length < 32_000, `${text.length} characters`);
   const [{ scripts, notShown }] = JSON.parse(text).pages;
   assert.ok(scripts[0].script.startsWith("http://a/400/"));
-  assert.strictEqual(notShown, `${500 - scripts.length} scripts with fewer checks`);
+  assert.strictEqual(notShown, `${500 - scripts.length} of 500 scripts, as the report would get too long`);
 });

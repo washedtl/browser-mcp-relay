@@ -47,6 +47,7 @@ const READS = {
   Date: ["getTimezoneOffset"],
   Function: ["toString"],
   console: ["debug"], // a trap that notices developer tools
+  WebAssembly: ["instantiate", "instantiateStreaming", "compile", "compileStreaming"], // scripts_save can't tell who loads a module so
 };
 
 /**

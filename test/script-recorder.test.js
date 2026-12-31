@@ -97,6 +97,7 @@ const PAGES = {
   // of a script from another site Brave tells a page less, so the recorder too
   "/foreign": (other) => `<!doctype html><title>foreign</title><script src="${other}/foreign.js?a=(1)"></script>`,
   "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>for (let i = 0; i < 20100; i++) new Function("return " + i); window.later();</script>`,
+  "/ending": (other) => `<!doctype html><title>ending</title><script>const w = new Worker(URL.createObjectURL(new Blob(["navigator.userAgent; postMessage(1)"]))); w.onmessage = () => w.terminate();</script><iframe src="${other}/frame"></iframe>`,
   "/quiet": () => "<!doctype html><title>quiet</title><p>no script</p>",
   "/debugger": () => "<!doctype html><title>debugger</title><script>for (let i = 0; i < 20; i++) { debugger; } navigator.webdriver; window.done = true;</script>",
 };
@@ -168,6 +169,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.deepStrictEqual(scriptOf(report, "/bot.js?v=1").checks, {
       "Navigator.webdriver": 2, "Navigator.plugins": 1, "PluginArray.length": 1, "Screen.colorDepth": 1,
       "HTMLCanvasElement.getContext()": 1, "CanvasRenderingContext2D.fillText()": 1, "HTMLCanvasElement.toDataURL()": 1, "Date.getTimezoneOffset()": 1,
+      "WebAssembly.instantiate()": 1,
     });
     assert.deepStrictEqual(scriptOf(report, "/check (inline").checks, { "Navigator.language": 1 });
   });
@@ -550,6 +552,19 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     await log("start");
     await ctx.page.goto(`${base}/check`);
     assert.strictEqual((await own(scriptsSave, { outputDir: path.join(tmp, "recorded") })).note, undefined);
+  });
+
+  test("scripts_save says when a worker or an iframe of another site has ended and took its code along", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/ending`);
+    await until(async () => (await sum("WorkerNavigator.userAgent")) + (await sum("Navigator.platform")) === 2, "both reads");
+    await ctx.page.evaluate(() => document.querySelector("iframe").remove());
+    await until(() => sessionsOf(ctx.page).length === 1, "both to end");
+    const saved = await own(scriptsSave, { outputDir: path.join(tmp, "ending") });
+    assert.match(saved.note, /ended, with their code: 2 /);
+    await ctx.page.goto(`${base}/check`);
+    await reads("/worker.js", "WorkerNavigator.userAgent");
+    assert.strictEqual((await own(scriptsSave, { outputDir: path.join(tmp, "not-ending") })).note, undefined, "it is said of the open page only");
   });
 
   test("scripts_save: the same generated code many times is one file", async () => {
