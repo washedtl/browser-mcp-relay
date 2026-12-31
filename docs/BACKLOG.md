@@ -26,15 +26,17 @@ This file is the canonical source for "what's known but not yet shipped." Items 
 
 **TODO:** file an upstream issue at https://github.com/serkan-ozal/browser-devtools-mcp/issues. The fix is one line: extend the `HttpResourceType` enum to include the 6 missing values. Once shipped + bumped in our `package.json` dep range, we can delete `scripts/patch-bdmcp-bundle.js` and its tests.
 
-### Three defects the broker works around (found 2026-11-10, none filed yet)
+### Defects the relay works around (three found 2026-11-10, two 2026-12-30, none filed yet)
 
-Each has a contract test in `test/upstream-contract.test.js` that fails when upstream changes the code its workaround depends on, which is the signal to look at the workaround again.
+Each has a contract test (`test/upstream-contract.test.js`; the `ok` filter's is in `test/patch-bdmcp-bundle.test.js`) that fails when upstream changes the code its workaround depends on, which is the signal to look at the workaround again.
 
-| Defect in `browser-devtools-mcp` | Still in 0.9.1? | Workaround in `src/broker/upstream-inproc.js` |
+| Defect in `browser-devtools-mcp` | Still in 0.9.1? | Workaround (in `src/broker/upstream-inproc.js` unless named) |
 |---|---|---|
 | `content_take-screenshot` with a `selector` returns the viewport: `captureScreenshot` passes the element to `page.screenshot()` as `element`, an option Playwright does not have. The fix upstream is `scopedElement.screenshot(…)` | Yes | `screenshotTheElement` |
 | The count of requests in flight only grows: a request cut off by a navigation gets no end event, and an EventSource has no end. Every navigation then waits out the 5 s network-idle limit | Yes (same `++` / `--` code) | `trackInFlightRequests` |
 | `content_take-screenshot` and the navigation tools return `_artifacts` without declaring it in their output schema, so a nested call from `execute` fails its strict parse | Yes (still returned, still not declared, the parse still strict) | `nestedTool` |
+| A ref is looked up again by role, name and position when it is used (`getLocatorFromRef`), so it can act on another element: after the page changed, and also for refs from a section or `maxDepth` snapshot and to elements without a name. The fix upstream is to keep the elements of the snapshot (Playwright's `ariaSnapshot({ mode: "ai" })` and `aria-ref=` do, for elements that can be clicked) | Yes (same lookup) | `src/broker/snapshot-refs.js` (broker mode only) |
+| `o11y_get-http-requests` with `ok: false` returns the successful requests: the filter is `filter = req.ok`, whatever `ok` was asked for | Yes | `scripts/patch-bdmcp-bundle.js` (both modes) |
 
 ## Stealth — Tier 2 (SHIPPED in v0.3.5 — 2026-05-10)
 
@@ -172,7 +174,7 @@ Lower-priority items not specifically about stealth.
 
 **What:** The relay pins `browser-devtools-mcp@0.6.12`. npm has 0.9.1, which adds three tool groups (`db_*`, `log_*`, `request_*`: 42 tools) and removes none.
 
-**Why deferred:** Broker mode imports upstream's bundled chunks by export name, creates each session's context with upstream's factory, fills its own registry for `execute`'s `callTool`, and changes these, which an upgrade can move: on the session context, the in-flight request count (replaced), the response-body reader `_safeReadResponseBody` (wrapped with a size limit), the `browserContext` field (made an accessor, so one tab's request mocks stay in that tab) and `_attachPageListeners` (wrapped, to reach each page the context opens); Playwright's `page.screenshot` on each of those pages (wrapped); and each upstream tool in the registry (wrapped, so a nested result holds only what the tool declares; `execute` itself is added as it is). `test/upstream-contract.test.js` checks each against 0.6.12 without a browser, and the tool counts in the docs and tests are pinned to it. 0.9.1 still has the three defects the broker works around ([the table above](#three-defects-the-broker-works-around-found-2026-11-10-none-filed-yet), from reading its bundle, not from running it), so an upgrade removes none of the workarounds.
+**Why deferred:** Broker mode imports upstream's bundled chunks by export name, creates each session's context with upstream's factory, fills its own registry for `execute`'s `callTool`, and changes these, which an upgrade can move: on the session context, the in-flight request count (replaced), the response-body reader `_safeReadResponseBody` (wrapped with a size limit), the `browserContext` field (made an accessor, so one tab's request mocks stay in that tab), `_attachPageListeners` (wrapped, to reach each page the context opens), and `setRefMap` / `getRefMap` (wrapped, to tie each ref to its element); Playwright's `page.screenshot` on each of those pages, and its `locator.ariaSnapshot` and `page.evaluate` (wrapped; the last two act only while a tool takes a snapshot); and each upstream tool in the registry (wrapped, so a nested result holds only what the tool declares, and a ref argument reaches its element; `execute` itself is added as it is). `test/upstream-contract.test.js` checks each against 0.6.12 without a browser, and the tool counts in the docs and tests are pinned to it. 0.9.1 still has the five defects the relay works around ([the table above](#defects-the-relay-works-around-three-found-2026-11-10-two-2026-12-30-none-filed-yet), from reading its bundle, not from running it), so an upgrade removes none of the workarounds.
 
 **Ship gate:** Someone needs a 0.9.x tool or fix. Then: bump on a branch, bring the contract test up to date, measure navigation time and result sizes again, and decide which of the new groups are hidden by default.
 
