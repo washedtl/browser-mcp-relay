@@ -23,6 +23,7 @@ Upgrading from v0.5.0: `git pull`. In broker mode (the Windows default), then ru
 ### Docs
 
 - The README says what the relay does, with its features, the tools for each kind of job, example use cases and what to know before you give it your logins. The pictures of the Inspector's tool list, activity and settings are new, and the Inspector's menu no longer shows an old tool count.
+- Links to `browser-devtools-mcp`, the package the relay builds on, go to npm: its GitHub repository is no longer public. The relay pins version 0.6.12, which npm still has.
 
 ## v0.5.0 — faster navigation, results that fit, windows that close
 

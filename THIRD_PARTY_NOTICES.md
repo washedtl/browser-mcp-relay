@@ -24,8 +24,8 @@ ELv2 is a *source-available* license. It allows free use, modification, and redi
 
 ELv2 is **not OSI-approved-open-source**. It is permissive enough for normal use as a
 library inside another project — including this relay — but if you intend to redistribute
-this relay as part of a SaaS product, you should read the upstream's full license text at
-https://github.com/serkan-ozal/browser-devtools-mcp/blob/main/LICENSE first.
+this relay as part of a SaaS product, you should read the upstream's full license text first:
+`node_modules/browser-devtools-mcp/LICENSE`, or https://unpkg.com/browser-devtools-mcp@0.6.12/LICENSE.
 
 For most users (running the relay locally, contributing PRs, embedding in personal tooling)
 this is a non-issue.
@@ -57,11 +57,12 @@ this is a non-issue.
   the same Brave instance that the upstream child also drives, so own-tools and forwarded
   tools see one shared browser.
 
-### `browser-devtools-mcp@^0.6.4`
+### `browser-devtools-mcp@0.6.12`
 
 - **License:** Elastic-2.0 (see [License compatibility](#license-compatibility) above)
 - **Author:** Serkan Ozal
-- **Repository:** https://github.com/serkan-ozal/browser-devtools-mcp
+- **Package:** https://www.npmjs.com/package/browser-devtools-mcp (its GitHub repository was
+  no longer public on 2026-12-31)
 - **Used for:** the upstream MCP this relay forwards to. The relay spawns this package
   as a child process and proxies most tool calls to it; the relay's own-tools live
   alongside the forwarded ones in the merged tools/list response.
@@ -87,7 +88,7 @@ The audit below records what was checked at the time these notices were written.
 | `@modelcontextprotocol/sdk` | Anthropic — corporate sponsor, active releases, broad LLM-tooling adoption. | Low |
 | `lighthouse` | Google Chrome team — long-running, multi-maintainer, OSS process well-established. | Low |
 | `playwright-core` | Microsoft — first-party browser-automation team, near-weekly releases. | Low |
-| `browser-devtools-mcp` | Single maintainer (`serkan-ozal`). Active release cadence as of this writing. Permissive but non-OSI license. **Single-maintainer risk** — if this package is abandoned, the relay's forwarded toolset breaks; the relay can be unblocked by pinning the last working version or by replacing the upstream resolution path with a fork. | Medium |
+| `browser-devtools-mcp` | Single maintainer (`serkan-ozal`). Its GitHub repository was no longer public on 2026-12-31; the npm package still is, and the relay pins 0.6.12. Permissive but non-OSI license. **Single-maintainer risk** — if this package is abandoned, the relay's forwarded toolset breaks; the relay can be unblocked by pinning the last working version or by replacing the upstream resolution path with a fork. | Medium |
 
 Transitive deps were not enumerated in this document; run `npm ls` for the full tree, or
 `npm audit --omit=dev` for vulnerability signals.

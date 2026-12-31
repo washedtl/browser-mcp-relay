@@ -27,14 +27,14 @@ Your AI gets **75 commands** ("tools") for this. The relay runs on your machine:
 ## Features
 
 - **One browser for all your agents.** Every session shares one Brave, each in its own window, and parallel subagents get a tab each. A session costs about 23 MB plus its tabs, instead of a browser of its own. *(broker mode)*
-- **Logins stay.** The browser keeps its profile, so you sign in once. For a login or a 2FA code your AI can bring the window to the front and let you do it, and the optional [cookie bridge](#cookie-bridge-optional) copies the logins of your everyday Chrome (Windows).
+- **Logins stay.** The relay's Brave has a profile of its own, apart from the Brave you use every day, and keeps it, so you sign in once. For a login or a 2FA code your AI can bring the window to the front and let you do it, and the optional [cookie bridge](#cookie-bridge-optional) copies the logins of your everyday Chrome (Windows).
 - **It clicks what it saw.** The agent works from a snapshot of the page in which each element has a reference (`e12`). When that element is gone, the click is refused instead of landing on its neighbour. *(broker mode)*
 - **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, and `site_report` tells what the site runs on.
 - **Results that fit your AI's context.** A result over 30,000 characters is cut and the full text saved to a file *(broker mode)*, and 22 specialist tools stay hidden until they are needed.
 - **It looks after itself.** A crashed Brave is started again by the next call. In broker mode idle tabs and windows close on their own.
-- **You can watch.** The [Inspector](#the-inspector) is a local web page with every call your AI makes.
+- **You can watch.** The [Inspector](#the-inspector) is a local web page that shows your AI's calls as they happen. You turn it on with one setting.
 
-Broker mode is the default on Windows. On macOS and Linux each session gets a browser of its own: see [Platform support](#platform-support).
+Broker mode is the default on Windows. On macOS and Linux each session gets a browser of its own (legacy mode), and four things don't work there yet: saving a download, answering a `confirm()`, a screenshot of one element, and a tab for each subagent. See [Platform support](#platform-support).
 
 ## What your AI can do with it
 
@@ -46,7 +46,7 @@ Broker mode is the default on Windows. On macOS and Linux each session gets a br
 | 📑 **Work in several tabs** | One tab for each parallel subagent; show you the window for a manual login | `tabs_*`, `browser_show` |
 | 🌐 **Follow the traffic** | Requests, response bodies, WebSocket and EventSource messages, the code that sent a request | `network_log`, `capture_xhr`, `o11y_get-http-requests` |
 | 🧭 **Find out how a site works** | Bot protection, hosting, framework, services, API routes; any string in the loaded JavaScript | `site_report`, `script_search` |
-| 🔬 **Measure and debug** | Lighthouse, Web Vitals, console errors, heap snapshots | `lighthouse_audit`, `o11y_*`, `memory_take-heap-snapshot` |
+| 🔬 **Measure and debug** | Lighthouse scores, Web Vitals, console errors, heap snapshots | `lighthouse_audit`, `o11y_*`, `memory_take-heap-snapshot` |
 | 📱 **Test other conditions** | Phone viewport and user agent, slow network, blocked or mocked API answers | `emulate_device`, `interaction_resize-viewport`, `stub_*` |
 | 🔍 **Extract data** | CSS selectors in, JSON out, also from pages behind your login | `extract_structured` |
 | 🍪 **Manage sessions** | Export and import cookies, read and write `localStorage` | `cookies_*`, `storage_*` |
@@ -64,7 +64,7 @@ You don't call the tools yourself. Ask in plain words, and your AI picks them.
 
 - *"Open localhost:3000, sign up with a test account and tell me what breaks."* It fills in the form, clicks through, and reads the console and the failed requests.
 - *"Check the pricing page at 1920, 1440, 1024 and 390 pixels."* One screenshot for each width, and it looks at them.
-- *"I just deployed. Run Lighthouse on the home page and tell me what to fix first."*
+- *"I just deployed. Run Lighthouse on the home page and tell me which scores are low."* It gets a score from 0 to 100 for performance, accessibility, best practices and SEO.
 - *"What does the checkout show when the payment API answers 500?"* It mocks that answer in the browser; your server is not touched.
 - *"This page gets slower the longer it is open. Is something leaking?"* It takes heap snapshots before and after.
 
@@ -113,7 +113,7 @@ PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install   # PowerShell: $env:PLAYWRIGHT_S
 npm run setup
 ```
 
-`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` stops a dependency from downloading ~1.2 GB of Playwright browsers (Chromium, Firefox, WebKit) that the relay never uses. Without it, `npm install` takes much longer, and fails where that download is blocked.
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` stops a dependency from downloading ~1.2 GB of Playwright browsers (Chromium, Firefox, WebKit) that the relay never uses. Without it, `npm install` takes much longer, and fails where that download is blocked. Recording video needs one small part of it: `npx playwright install ffmpeg`. Everything else works without.
 
 `npm install` ends with a count of known advisories in dependencies (none critical). Most come from the versions the relay pins (Lighthouse 11, `browser-devtools-mcp` 0.6.12), which have no compatible fix yet; [Limitations](docs/REFERENCE.md#limitations) says why those aren't reached here. Don't run `npm audit fix --force`: it downgrades `browser-devtools-mcp` to 0.1.1 and breaks the relay.
 
@@ -148,13 +148,13 @@ The first run after `npm install` is slower (about 30-40 s per mode on a fresh c
 
 ## The Inspector
 
-Optional read-only web UI at `localhost:9090` showing the relay's live state (legacy pool slots, or the broker's sessions and tabs), the tool catalog, and a real-time feed of every `tools/call` your AI makes.
+Optional read-only web page with the relay's live state, the tool catalog and a real-time feed of your AI's calls. To turn it on, add this to the relay's `env` in your MCP client config, run `npm run broker:stop` (broker mode), restart the client and open `http://localhost:9091`:
 
-```bash
-npm run inspector
+```json
+"BROWSER_RELAY_INSPECTOR_PORT": "9091"
 ```
 
-In broker mode, set `BROWSER_RELAY_INSPECTOR_PORT` and the broker hosts the one Inspector for every session: live traffic from all of them, plus a **Broker** section with sessions, tabs and Brave.
+In broker mode, one Inspector shows every session, plus a **Broker** section with sessions, tabs and Brave. `npm run inspector` opens the same pages on port 9090 without the feed.
 
 | Page | What you see |
 |---|---|
@@ -192,7 +192,7 @@ For inspector details (in-process vs standalone modes, security defenses, screen
 - The log is `%LOCALAPPDATA%\browser-mcp-relay\broker\broker.log`.
 - **Fallback:** set `BROWSER_RELAY_MODE=legacy` (in the MCP server's `env`, or in `local-config.json`) to get the old one-relay-and-one-Brave-per-session model back. On macOS and Linux, legacy stays the default: the broker's unix-socket code ships but is untested.
 
-The relay merges **51 upstream tools** from [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp) with **24 of its own** into a single 75-tool MCP. Your AI doesn't know or care where each tool comes from — to it, it's just one MCP server.
+The relay merges **51 upstream tools** from [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) with **24 of its own** into a single 75-tool MCP. Your AI doesn't know or care where each tool comes from — to it, it's just one MCP server.
 
 For the full architecture deep-dive, configuration env vars, modes, optional features (proxy whitelist, credential vault, autofill, cookie bridge), troubleshooting, and worked examples, see [`docs/REFERENCE.md`](docs/REFERENCE.md).
 
@@ -267,7 +267,7 @@ MIT — see [`LICENSE`](./LICENSE). Direct-dependency licenses (including the El
 
 ## Credits
 
-Built on top of [`browser-devtools-mcp`](https://github.com/serkan-ozal/browser-devtools-mcp) by **Serkan Ozal** — the upstream that provides the 51 forwarded tools.
+Built on top of [`browser-devtools-mcp`](https://www.npmjs.com/package/browser-devtools-mcp) by **Serkan Ozal** — the upstream that provides the 51 forwarded tools.
 
 MCP itself is defined by Anthropic — see [modelcontextprotocol.io](https://modelcontextprotocol.io/).
 
