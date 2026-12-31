@@ -221,7 +221,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
   });
 
   /** Runs `use` while another session calls all the time, none of whose calls may take long. */
-  async function besideOthers(t, use) {
+  async function besideOthers(t, use, limitMs = 10_000) {
     let slowest = 0;
     let done = false;
     const calls = (async () => {
@@ -239,7 +239,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       await calls;
     }
     t.diagnostic(`the slowest call took ${slowest} ms`);
-    assert.ok(slowest < 10_000, `${slowest} ms`); // without the limits 12 to 70 seconds; without goFirst() up to 23, and more, on four processor threads
+    assert.ok(slowest < limitMs, `${slowest} ms`); // without the limits 12 to 70 seconds; without goFirst() a minute and more on a small computer
   }
   const open = (tabId, page) => stealthed.call("navigation_go-to", { tabId, url: `${base}${page}`, includeSnapshot: false });
   const searchAndSave = async (tabId, page) => {
@@ -264,7 +264,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
         if (tabs === 1) await searchAndSave(tabId, page);
         await stealthed.call("tabs_close", { tabId });
       }));
-    }));
+    }, tabs === 1 ? 10_000 : 20_000)); // GitHub's computer, with four processor threads, takes 9 for three at once
   }
 
   for (const page of ["/flood-workers", "/flood-calls"]) {

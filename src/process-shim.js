@@ -310,8 +310,8 @@ async function runProbeAsync(probe) {
 /**
  * For the broker and Brave's main process: what every tab of every session has
  * to say goes through both, so a page that takes all of a small computer would
- * keep all of them waiting, for a minute and more. On Windows the processes
- * they start, those of the pages among them, stay at normal.
+ * keep all of them waiting, for a minute and more. On Windows the pages'
+ * processes stay at normal.
  */
 function goFirst(pid) {
   try { os.setPriority(pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* outside Windows that takes rights */ }

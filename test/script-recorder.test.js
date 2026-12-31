@@ -294,7 +294,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.deepStrictEqual(report.pages[0].stoppedWatching.toSorted(), ["Navigator.platform", "Navigator.userAgent", "Screen.width"]);
     const { checks } = scriptOf(report, "/busy (inline");
     assert.ok(checks["Screen.width"] >= 10_000 && checks["Navigator.userAgent"] >= 10_000, JSON.stringify(checks));
-    assert.ok(checks["Screen.width"] < 500_000, `left alone after ${checks["Screen.width"]} of a million calls in one loop`);
+    assert.ok(checks["Screen.width"] < 100_000, `left alone after ${checks["Screen.width"]} of a million calls in one loop`);
     assert.strictEqual(checks["Navigator.vendor"], 1, "the others are watched on");
     assert.match(report.note, /stoppedWatching/);
     await ctx.page.goto(`${base}/loop`);
