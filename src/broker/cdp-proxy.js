@@ -43,12 +43,16 @@
 //                     browser session.
 //   ownership         a session belongs to the client whose Target.attachTo*
 //                     reply or Target.attachedToTarget event announced it.
+//
+// A quiet tab (stealth_apply): what a client sends it and hears from it also
+// passes through quiet-runtime.js, which keeps its Runtime domain closed.
 
 "use strict";
 
 const { EventEmitter } = require("node:events");
 const crypto = require("node:crypto");
 const http = require("node:http");
+const { QuietRuntime } = require("./quiet-runtime.js");
 
 const REDACTED = "<redacted>";
 
@@ -75,6 +79,9 @@ const LOGGED_REFUSALS = 20;
 const REFUSAL_WINDOW_MS = 10 * 60_000;
 // Playwright's connectOverCDP waits 30 s by default; the attach is part of that.
 const ATTACH_TIMEOUT_MS = 30_000;
+// A command of the proxy's own on a quiet tab waits for the page's main
+// thread, which a loading page can hold for seconds.
+const QUIET_CALL_TIMEOUT_MS = 30_000;
 
 // Secrets of every proxy this process has listened with. Kept for the
 // process's life: an error printed after a proxy closed is still redacted.
@@ -223,8 +230,9 @@ class CdpProxy {
    * @param {number} [opts.maxPayload] — largest client message (test seam)
    * @param {number} [opts.attachTimeoutMs] — test seam
    * @param {number} [opts.refusalWindowMs] — test seam
+   * @param {boolean} [opts.quiet] — every tab is quiet unless quiet.set() turns it off
    */
-  constructor({ log = () => {}, maxPayload = MAX_CLIENT_MESSAGE_BYTES, attachTimeoutMs = ATTACH_TIMEOUT_MS, refusalWindowMs = REFUSAL_WINDOW_MS } = {}) {
+  constructor({ log = () => {}, quiet = false, maxPayload = MAX_CLIENT_MESSAGE_BYTES, attachTimeoutMs = ATTACH_TIMEOUT_MS, refusalWindowMs = REFUSAL_WINDOW_MS } = {}) {
     this._log = log;
     this._maxPayload = maxPayload;
     this._attachTimeoutMs = attachTimeoutMs;
@@ -240,6 +248,13 @@ class CdpProxy {
     this.secret = crypto.randomBytes(32).toString("hex"); // 256 bits
     this.port = null;
     this.wsUrl = null;
+    /** Which tabs are quiet: quiet.set(targetId, on). */
+    this.quiet = new QuietRuntime({
+      defaultOn: quiet,
+      log: (m) => this._log(`cdp proxy: ${m}`),
+      call: (method, params, sessionId) => this._pipe.call(method, params, { sessionId, timeoutMs: QUIET_CALL_TIMEOUT_MS }),
+      emit: (sessionId, method, params) => this._toOwner({ method, params, sessionId }),
+    });
   }
 
   /** @returns {Promise<{wsUrl: string, port: number}>} */
@@ -376,6 +391,7 @@ class CdpProxy {
   }
 
   _disown(sessionId) {
+    this.quiet.detached(sessionId);
     const c = this._owner.get(sessionId);
     if (c) c.sessions.delete(sessionId);
     this._owner.delete(sessionId);
@@ -415,8 +431,16 @@ class CdpProxy {
       }
       target = msg.sessionId;
     }
+    const { msg: toBrave, answer } = this.quiet.command(msg);
+    if (toBrave) this._forward(client, toBrave, target);
+    else Promise.resolve(answer).then((result) => this._toClient(client, { id: msg.id, result, sessionId: msg.sessionId }));
+  }
+
+  _forward(client, msg, target) {
     const id = this._pipe.allocId();
-    this._pending.set(id, { client, origId: msg.id, method: msg.method, routed: msg.sessionId });
+    // params are kept only for the reply quiet-runtime.js reads (others can be huge)
+    const params = msg.method === "Page.createIsolatedWorld" ? msg.params : undefined;
+    this._pending.set(id, { client, origId: msg.id, method: msg.method, params, routed: msg.sessionId });
     this._pipe.send({ ...msg, id, sessionId: target });
   }
 
@@ -429,7 +453,10 @@ class CdpProxy {
       if (sid && !p.client.closed && (p.method === "Target.attachToTarget" || p.method === "Target.attachToBrowserTarget")) this._own(sid, p.client);
       const reply = { id: p.origId };
       if (msg.error) reply.error = msg.error; else reply.result = msg.result;
-      if (p.routed !== undefined) reply.sessionId = p.routed;
+      if (p.routed !== undefined) {
+        reply.sessionId = p.routed;
+        this.quiet.reply({ method: p.method, params: p.params, sessionId: p.routed }, reply);
+      }
       this._toClient(p.client, reply);
       return;
     }
@@ -444,11 +471,21 @@ class CdpProxy {
     }
     const client = this._owner.get(msg.sessionId);
     if (!client) return; // a session whose client already left
-    if (msg.method === "Target.attachedToTarget" && msg.params && msg.params.sessionId) this._own(msg.params.sessionId, client);
+    if (msg.method === "Target.attachedToTarget" && msg.params && msg.params.sessionId) {
+      this._own(msg.params.sessionId, client);
+      this.quiet.attached(msg.params.sessionId, msg.params.targetInfo, msg.sessionId);
+    }
+    if (this.quiet.event(msg)) this._toOwner(msg);
+    if (msg.method === "Target.detachedFromTarget" && msg.params && msg.params.sessionId) this._disown(msg.params.sessionId);
+  }
+
+  /** An event on a client's session (without its id when it is the client's browser session). */
+  _toOwner(msg) {
+    const client = this._owner.get(msg.sessionId);
+    if (!client) return;
     const out = { ...msg };
     if (msg.sessionId === client.browserSession) delete out.sessionId;
     this._toClient(client, out);
-    if (msg.method === "Target.detachedFromTarget" && msg.params && msg.params.sessionId) this._disown(msg.params.sessionId);
   }
 
   _toClient(client, msg) {
@@ -466,8 +503,7 @@ class CdpProxy {
     if (client.closed) return;
     client.closed = true;
     this._clients.delete(client);
-    for (const s of client.sessions) this._owner.delete(s);
-    client.sessions.clear();
+    for (const s of [...client.sessions]) this._disown(s);
     for (const [id, p] of this._pending) if (p.client === client) this._pending.delete(id);
     // Detaching its browser session takes the client's child sessions with it.
     if (client.browserSession && !detached && this._pipe && !this._pipe.closed) {
@@ -477,6 +513,7 @@ class CdpProxy {
 
   _onPipeClose() {
     this._pending.clear();
+    this.quiet.reset();
     // Every session died with this Brave: forget them now (synchronously), so
     // a relaunched Brave behind the same URL never sees the old ids.
     for (const c of [...this._clients]) {

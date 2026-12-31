@@ -1,0 +1,244 @@
+// stealth.test.js — what a page can tell about the browser, on a real Brave:
+// a relay tab with stealth on (quiet-runtime.js, human-input.js), driven by
+// Playwright through the broker's proxy, against an ordinary Brave that
+// nothing is attached to. A Brave or Playwright update that gives the relay
+// away, or that quiet mode can no longer follow, fails here.
+//
+// Both are headless with throwaway profiles under .tmp-profiles. Headless
+// alone makes navigator.webdriver true, so the ordinary one gets the switch
+// too: the relay's `false` is checked on its own.
+// SERIAL_FILES (scripts/run-tests.js) runs this file on its own.
+
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { chromium } = require("playwright-core");
+
+const { BRAVE_PATH, braveAvailable, makeProfileDir, removeProfile } = require("./fixtures/temp-brave.js");
+const { BraveSupervisor } = require("../src/broker/brave-supervisor.js");
+const { CdpProxy } = require("../src/broker/cdp-proxy.js");
+
+const PROBE = fs.readFileSync(path.join(__dirname, "fixtures", "stealth-probe.js"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const PAGE = (framed) => `<!doctype html><title>shop</title><script src="/probe.js"></script>
+<style>body{height:6000px;font:16px sans-serif}button,input{display:block;margin:30px;padding:10px}</style>
+<button id="buy" onclick="document.title='bought'">Buy</button><input id="name"><input id="long">
+<a id="pop" href="/page?popup" target="_blank">open</a><button id="ask" onclick="this.textContent=confirm('sure?')">ask</button>
+<iframe id="same" src="/frame"></iframe><iframe id="cross" src="${framed}/frame"></iframe><iframe id="empty"></iframe>
+<iframe id="doc" srcdoc="<b>inline</b>"></iframe>`;
+
+test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
+  let site;
+  let base;
+  let framed; // the same server under another site's name
+  const reports = new Map(); // label → report
+  let profileDir;
+  let supervisor;
+  let proxy;
+  let browser;
+  let context;
+  const logs = [];
+
+  const reportOf = async (label) => {
+    for (let i = 0; i < 200 && !reports.has(label); i++) await sleep(100);
+    assert.ok(reports.has(label), `no report from "${label}"`);
+    assert.strictEqual(reports.get(label).failed, undefined);
+    return reports.get(label);
+  };
+  const targetIdOf = async (page) => {
+    const s = await context.newCDPSession(page);
+    try { return (await s.send("Target.getTargetInfo")).targetInfo.targetId; } finally { await s.detach(); }
+  };
+  /** A new tab with stealth on, before it goes anywhere. */
+  const stealthTab = async (url) => {
+    const page = await context.newPage();
+    await proxy.quiet.set(await targetIdOf(page), true);
+    if (url) await page.goto(url);
+    return page;
+  };
+
+  test.before(async () => {
+    site = http.createServer((req, res) => {
+      const { pathname, searchParams } = new URL(req.url, "http://x");
+      const send = (type, body) => { res.writeHead(200, { "content-type": type }); res.end(body); };
+      if (pathname === "/probe.js") return send("text/javascript", PROBE);
+      if (pathname === "/frame") return send("text/html", "<script src='/probe.js'></script><button id=in onclick=\"this.textContent='pressed'\">inside</button>");
+      if (pathname === "/worker.js") return send("text/javascript", "self.inWorker = 41;");
+      if (pathname === "/sw.js") return send("text/javascript", "self.inServiceWorker = 43;");
+      if (pathname === "/report") {
+        let body = "";
+        req.on("data", (d) => { body += d; });
+        req.on("end", () => { reports.set(searchParams.get("label"), JSON.parse(body)); res.end(); });
+        return undefined;
+      }
+      return send("text/html", PAGE(framed));
+    });
+    await new Promise((r) => site.listen(0, "0.0.0.0", r));
+    base = `http://127.0.0.1:${site.address().port}`;
+    framed = `http://localhost:${site.address().port}`;
+
+    profileDir = makeProfileDir("stealth");
+    supervisor = new BraveSupervisor({ profileDir, headless: true, log: () => {} });
+    proxy = new CdpProxy({ log: (m) => logs.push(m) });
+    await proxy.listen();
+    supervisor.on("pipe", (p) => proxy.setPipe(p));
+    await supervisor.ensure();
+    browser = await chromium.connectOverCDP(proxy.wsUrl);
+    [context] = browser.contexts();
+    context.setDefaultTimeout(8000);
+  });
+
+  test.after(async () => {
+    if (browser) await browser.close().catch(() => {});
+    if (supervisor) await supervisor.closeGracefully().catch(() => {});
+    if (proxy) await proxy.close();
+    if (profileDir) await removeProfile(profileDir).catch(() => {});
+    if (site) { site.closeAllConnections(); site.close(); }
+  });
+
+  test("a page reads the same things as in an ordinary Brave: no webdriver, no debugger in the page or its workers", async () => {
+    const dir = makeProfileDir("ordinary");
+    const ordinary = spawn(BRAVE_PATH, [
+      "--headless=new", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--do-not-de-elevate",
+      "--disable-blink-features=AutomationControlled", `${base}/page?label=ordinary`,
+    ], { stdio: "ignore" });
+    try {
+      const [expected] = await Promise.all([reportOf("ordinary"), stealthTab(`${base}/page?label=stealth`)]);
+      const got = await reportOf("stealth");
+      assert.deepStrictEqual(got.webdriver, [false, true, false], "value, native getter, value in a new frame");
+      assert.deepStrictEqual(got.leaks, {});
+      assert.deepStrictEqual(got.worker.leaks, {});
+      // Brave makes these up per browser session (its fingerprint protection)
+      const comparable = (r) => {
+        assert.strictEqual(r.cores, r.worker.cores, "page and worker agree");
+        return { ...r, cores: 0, worker: { ...r.worker, cores: 0 }, plugins: [r.plugins[0], r.plugins.length], memory: 0 };
+      };
+      assert.deepStrictEqual(comparable(got), comparable(expected));
+    } finally {
+      ordinary.kill();
+      await removeProfile(dir).catch(() => {});
+    }
+  });
+
+  test("the probe does see an attached debugger: the same page in a tab without stealth", async () => {
+    const page = await context.newPage();
+    await page.goto(`${base}/page?label=plain`);
+    const got = await reportOf("plain");
+    assert.deepStrictEqual(got.webdriver, [false, true, false], "the launch switch covers every tab");
+    assert.ok(Object.keys(got.leaks).length > 0, "Runtime.enable shows in the page");
+    assert.ok(Object.keys(got.worker.leaks).length > 0, "and in its workers");
+    await page.click("#buy");
+    await page.evaluate(() => 1);
+    assert.deepStrictEqual([...new Set(await page.evaluate(() => window.lookedUp))].sort(), ["__playwright_mark_target__", "__pwClock"], "and so do Playwright's own names");
+    await page.close();
+  });
+
+  test("Playwright works as usual in a quiet tab: snapshot, clicks, typing, frames, screenshot, reload, history", async () => {
+    const page = await stealthTab(`${base}/page`);
+    assert.match(await page.locator("body").ariaSnapshot(), /button "Buy"/);
+    await page.click("#buy");
+    assert.strictEqual(await page.title(), "bought");
+    await page.fill("#name", "Ada Lovelace");
+    assert.strictEqual(await page.inputValue("#name"), "Ada Lovelace");
+    for (const id of ["#same", "#cross"]) {
+      await page.frameLocator(id).locator("#in").click();
+      assert.strictEqual(await page.frameLocator(id).locator("#in").textContent(), "pressed", id);
+    }
+    assert.strictEqual(await page.frameLocator("#doc").locator("b").textContent(), "inline");
+    const empty = await (await page.$("#empty")).contentFrame();
+    assert.strictEqual(await empty.evaluate(() => document.URL), "about:blank");
+    assert.ok((await page.screenshot()).length > 1000);
+    const handle = await page.evaluateHandle(() => ({ kept: 5 }));
+    assert.strictEqual(await handle.evaluate((o) => o.kept), 5);
+    await page.reload();
+    assert.strictEqual(await page.evaluate(() => document.title), "shop");
+    await page.goto(`${framed}/frame`); // another site: a new renderer
+    assert.strictEqual(await page.evaluate(() => document.getElementById("in").textContent), "inside");
+    await page.goBack();
+    assert.strictEqual(await page.evaluate(() => document.title), "shop");
+    await page.setContent("<p id=set>written</p>");
+    assert.strictEqual(await page.locator("#set").textContent(), "written");
+    await page.close();
+  });
+
+  test("none of it shows in the page: no Playwright names, no console serialization, in the page or its frames", async () => {
+    const page = await stealthTab(`${base}/page`);
+    await page.locator("body").ariaSnapshot();
+    await page.click("#buy");
+    await page.fill("#name", "x");
+    const seen = () => ({ leaks: window.consoleLeaks(), lookedUp: window.lookedUp });
+    await page.evaluate(() => 1); // Playwright's main-world script reads its names here
+    assert.deepStrictEqual(await page.evaluate(seen), { leaks: {}, lookedUp: [] });
+    for (const id of ["#same", "#cross"]) {
+      const frame = await (await page.$(id)).contentFrame();
+      assert.deepStrictEqual(await frame.evaluate(seen), { leaks: {}, lookedUp: [] }, id);
+    }
+    await page.close();
+  });
+
+  test("workers and service workers: quiet, and Playwright can still run code in them", async () => {
+    const page = await stealthTab(`${base}/page`);
+    const [worker] = await Promise.all([page.waitForEvent("worker"), page.evaluate(() => { window.w = new Worker("/worker.js"); })]);
+    assert.strictEqual(await worker.evaluate(() => self.inWorker), 41);
+    const [sw] = await Promise.all([
+      context.waitForEvent("serviceworker"),
+      page.evaluate(() => navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => null)),
+    ]);
+    assert.strictEqual(await sw.evaluate(() => self.inServiceWorker), 43);
+    await page.close();
+  });
+
+  test("a popup is quiet from its first script", async () => {
+    const page = await stealthTab(`${base}/page`);
+    await page.evaluate(() => { document.getElementById("pop").href = "/page?label=popup"; });
+    const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#pop")]);
+    const got = await reportOf("popup");
+    assert.deepStrictEqual([got.leaks, got.worker.leaks], [{}, {}]);
+    assert.strictEqual(await popup.evaluate(() => document.title), "shop");
+    await popup.close();
+    await page.close();
+  });
+
+  test("turned on in the middle of a page, and off again: handles survive, console messages come back", async () => {
+    const page = await context.newPage();
+    const heard = [];
+    page.on("console", (m) => heard.push(m.text()));
+    await page.goto(`${base}/page`);
+    const button = await page.$("#buy");
+    const targetId = await targetIdOf(page);
+    await proxy.quiet.set(targetId, true);
+    assert.deepStrictEqual(await page.evaluate(() => window.consoleLeaks()), {});
+    assert.strictEqual(await button.textContent(), "Buy", "a handle from before");
+    heard.length = 0;
+    await page.evaluate(() => console.log("while quiet"));
+    await sleep(200);
+    assert.deepStrictEqual(heard, []);
+    await proxy.quiet.set(targetId, false);
+    assert.strictEqual(await button.textContent(), "Buy");
+    await page.evaluate(() => console.log("after"));
+    await sleep(200);
+    assert.ok(heard.includes("after"), String(heard));
+    await page.reload();
+    assert.ok(Object.keys(await page.evaluate(() => window.consoleLeaks())).length > 0);
+    await page.close();
+  });
+
+  test("a dialog in a quiet tab is reported and answered", async () => {
+    const page = await stealthTab(`${base}/page`);
+    page.once("dialog", (d) => d.accept());
+    await page.click("#ask");
+    assert.strictEqual(await page.locator("#ask").textContent(), "true");
+    await page.close();
+  });
+
+  test("quiet mode still understands this Brave", () => {
+    assert.strictEqual(proxy.quiet.problem, null);
+    assert.deepStrictEqual(logs.filter((l) => /quiet/.test(l)), []);
+  });
+});

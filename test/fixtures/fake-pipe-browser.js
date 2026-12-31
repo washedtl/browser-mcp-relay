@@ -6,7 +6,8 @@
 //     browser-target one after opts.attachDelayMs, when given)
 //   Target.detachFromTarget → {} + Target.detachedFromTarget (on the parent)
 //   Fake.emit {on, name, n} → an event `name` on session `on` (root when absent)
-//   Fake.autoAttach → Target.attachedToTarget{sessionId: new} on the caller's session
+//   Fake.autoAttach {targetInfo?} → Target.attachedToTarget{sessionId: new} on the caller's session
+//   a method in opts.answers → {result: answers[method](params)}
 //   anything else → {echo: method, on: sessionId|null}
 
 "use strict";
@@ -16,7 +17,7 @@ const { PipeConnection } = require("../../src/broker/cdp-proxy.js");
 
 let seq = 0; // session ids are unique across fakes, as Chromium's are across launches
 
-function fakePipeBrowser({ attachDelayMs = 0 } = {}) {
+function fakePipeBrowser({ attachDelayMs = 0, answers = {} } = {}) {
   const toBrowser = new PassThrough();
   const fromBrowser = new PassThrough();
   const received = [];
@@ -35,6 +36,7 @@ function fakePipeBrowser({ attachDelayMs = 0 } = {}) {
   function handle(msg) {
     const on = msg.sessionId ? { sessionId: msg.sessionId } : {};
     const reply = (result) => send({ id: msg.id, result, ...on });
+    if (answers[msg.method]) return reply(answers[msg.method](msg.params));
     switch (msg.method) {
       case "Target.attachToBrowserTarget": {
         const sessionId = `B${++seq}`;
@@ -50,7 +52,7 @@ function fakePipeBrowser({ attachDelayMs = 0 } = {}) {
         return send({ method: msg.params.name, params: { n: msg.params.n }, ...(msg.params.on ? { sessionId: msg.params.on } : {}) });
       case "Fake.autoAttach": {
         const sessionId = `C${++seq}`;
-        send({ method: "Target.attachedToTarget", params: { sessionId, targetInfo: { type: "page" } }, ...on });
+        send({ method: "Target.attachedToTarget", params: { sessionId, targetInfo: (msg.params && msg.params.targetInfo) || { type: "page" } }, ...on });
         return reply({ sessionId });
       }
       default: return reply({ echo: msg.method, on: msg.sessionId || null });
