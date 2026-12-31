@@ -115,6 +115,29 @@ test("getCtx: always hands out an OPEN page (upstream's ensureSessionPageOpen), 
   assert.strictEqual(upstream.calls.length, 1);
 });
 
+test("getCtx: preparePage runs on the open page before the tab is handed out, and again when upstream re-created it", async () => {
+  const prepared = [];
+  const registry = new SessionRegistry({
+    upstream: fakeUpstream(),
+    supervisor: fakeSupervisor(),
+    preparePage: async (connId, page) => { await tick(); prepared.push([connId, page.n, page.closed]); },
+  });
+  const ctx = await registry.getCtx("c1", "sub1");
+  assert.deepStrictEqual(prepared, [["c1", 1, false]]);
+  ctx.page.closed = true;
+  await registry.getCtx("c1", "sub1");
+  assert.deepStrictEqual(prepared[1], ["c1", 2, false]);
+});
+
+test("getCtx: a tab preparePage refuses is not handed out", async () => {
+  const registry = new SessionRegistry({
+    upstream: fakeUpstream(),
+    supervisor: fakeSupervisor(),
+    preparePage: async () => { throw new Error("not like this"); },
+  });
+  await assert.rejects(registry.getCtx("c1"), /not like this/);
+});
+
 test("getCtx: ensures Brave before creating a context", async () => {
   const { supervisor, upstream, registry } = setup();
   let ensuredBeforeCreate = null;

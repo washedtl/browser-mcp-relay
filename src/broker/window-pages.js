@@ -238,4 +238,5 @@ module.exports = {
   windowBounds,
   makeNewPage,
   currentPlacement,
+  targetIdOf,
 };

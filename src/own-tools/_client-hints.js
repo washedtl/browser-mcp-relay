@@ -1,20 +1,12 @@
-// _client-hints.js — ONE User-Agent Client Hints generator shared by
-// emulate_device (CDP Network.setUserAgentOverride userAgentMetadata → the
-// HTTP Sec-CH-UA-* headers) and stealth_apply (in-page
-// navigator.userAgentData). Before W1D each tool had its own copy and they
-// disagreed on architecture / bitness / platformVersion for Mac and Android
-// UAs — a header-vs-JS mismatch is exactly what anti-bot vendors look for.
-//
-// stealth_apply runs this function INSIDE the page (it embeds
-// CLIENT_HINTS_SOURCE), so it must stay self-contained: no closures over
-// module scope, no Node APIs, no helpers defined outside the function body.
+// _client-hints.js — the User-Agent Client Hints of an emulated UA, for
+// emulate_device: CDP Network.setUserAgentOverride's userAgentMetadata, which
+// Brave uses for the HTTP Sec-CH-UA-* headers and navigator.userAgentData.
 //
 // Values follow Chromium (content/common/user_agent.cc +
 // components/embedder_support/user_agent_utils.cc):
 //   • Android sends no architecture / bitness ("").
 //   • macOS is always 64-bit; we report arm because the Mac UA token is
-//     frozen at "Intel Mac OS X 10_15_7" even on Apple Silicon, and
-//     stealth_apply's WebGL patch reports an Apple M1 GPU for Mac UAs.
+//     frozen at "Intel Mac OS X 10_15_7" even on Apple Silicon.
 //   • Linux reports an empty platformVersion.
 //   • STEALTH2-1/2: brands = Chromium's GREASE brand + "Chromium" + the
 //     browser brand ("Google Chrome" for a Chrome UA), in Chromium's
@@ -109,8 +101,7 @@ function clientHintsFromUA(ua) {
   // Chromium's unbranded list rather than a wrong brand. Headless Chrome
   // ("HeadlessChrome/") still sends Google Chrome's hints. (Brave's UA is
   // byte-identical to Chrome's; Brave's native hints are never generated
-  // here: stealth_apply keeps them, emulate_device only replaces them when
-  // asked to emulate a UA.)
+  // here: emulate_device only replaces them when asked to emulate a UA.)
   var brand = cm && !/\b(?:Edg|EdgA|EdgiOS|OPR|OPX|SamsungBrowser|YaBrowser|Chromium)\//.test(ua)
     ? "Google Chrome" : null;
   // STEALTH2-1: port of GetGreasedUserAgentBrandVersion + GenerateBrandVersionList
@@ -147,7 +138,7 @@ function clientHintsFromUA(ua) {
 // (third_party/blink/renderer/core/execution_context/navigator_base.cc,
 // GetReducedNavigatorPlatform: Linux + ChromeOS report "Linux x86_64" on any
 // CPU, Android "Linux armv81"). emulate_device passes it to CDP as
-// `platform`; stealth_apply uses it in-page, so it is self-contained too.
+// `platform`.
 function navigatorPlatformFromHints(hints, ua) {
   var p = hints && hints.platform;
   if (p === "macOS") return "MacIntel";
@@ -159,7 +150,5 @@ function navigatorPlatformFromHints(hints, ua) {
 
 module.exports = {
   clientHintsFromUA,
-  CLIENT_HINTS_SOURCE: clientHintsFromUA.toString(),
   navigatorPlatformFromHints,
-  NAVIGATOR_PLATFORM_SOURCE: navigatorPlatformFromHints.toString(),
 };

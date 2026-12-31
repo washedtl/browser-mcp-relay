@@ -65,8 +65,9 @@ class SessionRegistry {
    * @param {{createContext: (sessionKey: string) => Promise<object>}} opts.upstream — W2B loadUpstream() result (or a lazy facade)
    * @param {{ensure: () => Promise<object>, on?: Function, checkAlive?: () => boolean}} opts.supervisor — W2C BraveSupervisor
    * @param {(msg: string) => void} [opts.log]
+   * @param {(connId: string, page: object) => Promise<void>} [opts.preparePage] — runs before a tab is handed out, on every call; a rejection fails the call (stealth.js)
    */
-  constructor({ upstream, supervisor, log } = {}) {
+  constructor({ upstream, supervisor, log, preparePage = async () => {} } = {}) {
     if (!upstream || typeof upstream.createContext !== "function") {
       throw new Error("SessionRegistry: needs upstream.createContext(sessionKey)");
     }
@@ -79,6 +80,7 @@ class SessionRegistry {
     // by every connection, so tools touch only the caller's own tabs
     this.scope = "connection";
     this._log = log || (() => {});
+    this._preparePage = preparePage;
     this._conns = new Map(); // connId → Map<tabKey, entry {promise, ctx}>
     this._notices = new Map(); // connId → Map<tabKey, reason>
     this._closedConns = new Set(); // connIds that left: a late call must not open a tab for them
@@ -99,6 +101,7 @@ class SessionRegistry {
   async getCtx(connId, tabKey = MAIN_TAB) {
     const ctx = await this._ctxFor(connId, tabKey);
     await ctx.ensureSessionPageOpen();
+    await this._preparePage(connId, ctx.page);
     return ctx;
   }
 

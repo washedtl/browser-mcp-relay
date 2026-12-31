@@ -1,13 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const vm = require("node:vm");
-const {
-  clientHintsFromUA, CLIENT_HINTS_SOURCE,
-  navigatorPlatformFromHints, NAVIGATOR_PLATFORM_SOURCE,
-} = require("../../src/own-tools/_client-hints.js");
+const { clientHintsFromUA, navigatorPlatformFromHints } = require("../../src/own-tools/_client-hints.js");
 
-// One generator feeds BOTH emulate_device (CDP userAgentMetadata → HTTP
-// Sec-CH-UA-*) and stealth_apply (in-page navigator.userAgentData). Values
+// emulate_device's userAgentMetadata (CDP → HTTP Sec-CH-UA-* headers and
+// navigator.userAgentData). Values
 // follow Chromium's own rules (content/common/user_agent.cc +
 // embedder_support/user_agent_utils.cc): no arch/bitness on Android, Mac is
 // always 64-bit, Linux reports an empty platformVersion.
@@ -202,19 +198,5 @@ test("STEALTH2-4: navigatorPlatformFromHints returns Chromium's reduced navigato
   };
   for (const [k, expected] of Object.entries(cases)) {
     assert.strictEqual(navigatorPlatformFromHints(clientHintsFromUA(UAS[k]), UAS[k]), expected, k);
-  }
-});
-
-test("CLIENT_HINTS_SOURCE + NAVIGATOR_PLATFORM_SOURCE are self-contained: evaluated in a bare realm they return identical values", () => {
-  // stealth_apply embeds these sources in the page, so they must not close
-  // over anything from this module.
-  const ctx = vm.createContext({});
-  const inPage = vm.runInContext(`(${CLIENT_HINTS_SOURCE})`, ctx);
-  const inPagePlatform = vm.runInContext(`(${NAVIGATOR_PLATFORM_SOURCE})`, ctx);
-  const uas = [...Object.values(UAS), chromeUA(120), chromeUA(147), chromeUA(175), chromeUA(99)];
-  for (const ua of uas) {
-    const hints = clientHintsFromUA(ua);
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(inPage(ua))), hints, ua);
-    assert.strictEqual(inPagePlatform(hints, ua), navigatorPlatformFromHints(hints, ua), ua);
   }
 });

@@ -13,8 +13,7 @@ const { getOrCreatePageCdp } = require("./_page-cdp-session.js");
 // T2-A (v0.3.5) → W1D: CDP's `Network.setUserAgentOverride` takes a
 // `userAgentMetadata` arg that Chromium uses for BOTH the HTTP Sec-CH-UA-*
 // headers and the page's navigator.userAgentData. Overriding the UA without
-// it blanks the client hints (an obvious tell). The metadata now comes from
-// the one generator stealth_apply also uses, so header + JS values agree.
+// it blanks the client hints (an obvious tell).
 // STEALTH2-4: the same generator names the navigator.platform for the UA's
 // OS, sent as setUserAgentOverride's `platform` (else a Mac UA on a Windows
 // host still reports "Win32").
@@ -350,6 +349,5 @@ module.exports = {
     return result;
   },
   // T2-A: test seam, kept under its old name (docs/BACKLOG.md cites it).
-  // Same function stealth_apply runs in-page.
   synthesizeUserAgentMetadata: clientHintsFromUA,
 };

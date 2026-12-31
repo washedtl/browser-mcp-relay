@@ -179,8 +179,8 @@ test("T1-9: emulate_device rejects viewport without width/height at entry", asyn
 // ─── Tier 2 (v0.3.5) ───
 //
 // T2-A: emulate_device passes userAgentMetadata to CDP's
-// Network.setUserAgentOverride so HTTP-side Sec-CH-UA-* aligns with the
-// JS-side navigator.userAgentData that stealth_apply T1-A synthesizes.
+// Network.setUserAgentOverride: the HTTP Sec-CH-UA-* headers and the page's
+// navigator.userAgentData.
 
 test("T2-A: synthesizeUserAgentMetadata produces correct shape from a Windows Chrome UA", () => {
   const out = tool.synthesizeUserAgentMetadata(
@@ -263,7 +263,7 @@ test("T2-A: emulate_device's handler passes userAgentMetadata to setUserAgentOve
 
 // ─── W1D (2026-11-03) ───
 
-test("W1D-3: emulate_device uses the shared client-hints generator (same values stealth_apply exposes to JS)", () => {
+test("W1D-3: emulate_device uses the client-hints generator of _client-hints.js", () => {
   const { clientHintsFromUA } = require("../../src/own-tools/_client-hints.js");
   assert.strictEqual(tool.synthesizeUserAgentMetadata, clientHintsFromUA);
 });

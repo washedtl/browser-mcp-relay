@@ -1,0 +1,176 @@
+// stealth-broker.test.js — BROWSER_RELAY_STEALTH and stealth_apply through the
+// whole broker, on a real Brave: stealth is on by default, and one of the two
+// sessions turns it off. What a page can tell about a quiet tab is
+// stealth.test.js's job; this file checks that the setting and the switch
+// reach the right tabs and that the relay's tools still work in them.
+// SERIAL_FILES (scripts/run-tests.js) runs this file on its own.
+
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+
+const { braveAvailable, headfulRequested, makeProfileDir, removeProfile } = require("./fixtures/temp-brave.js");
+const { SocketClientTransport, testPipe, until } = require("./fixtures/broker-fakes.js");
+const { startBroker } = require("../src/broker/main.js");
+const { keyFileFor, loadOrCreateKey } = require("../src/broker/pipe-server.js");
+
+const PROBE = fs.readFileSync(path.join(__dirname, "fixtures", "stealth-probe.js"));
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+const PAGE = `<!doctype html><title>shop</title><script src="/probe.js"></script><script src="/app.js"></script>
+<style>body{margin:0;height:9000px;font:16px sans-serif}#list{height:300px;width:60%;overflow:auto}#list p{height:900px}</style>
+<div id="list"><p>inner list</p></div><button onclick="document.title='bought'">Buy</button>
+<label>Name <input id="name"></label><script>console.log("hello from the page"); fetch("/api/stock");</script>`;
+
+test.describe("stealth_apply through the broker", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
+  let site;
+  let base;
+  let home;
+  let profileDir;
+  let broker;
+  const clients = [];
+  const logs = [];
+  let stealthed; // a session that never chose: the setting's stealth
+  let plain; // a session that turned it off
+
+  const session = (name, pipe, key) => {
+    const client = new Client({ name, version: "0" });
+    clients.push(client);
+    const raw = (tool, args = {}) => client.callTool({ name: tool, arguments: args }, undefined, { timeout: 60_000 });
+    const text = (r) => r.content.filter((c) => c.type === "text").map((c) => c.text);
+    return {
+      connect: () => client.connect(new SocketClientTransport(pipe, { hello: { key } })),
+      raw,
+      text: async (tool, args) => text(await raw(tool, args)).join("\n"),
+      /** The call's JSON result; a notice before it is left out. */
+      call: async (tool, args) => {
+        const r = await raw(tool, args);
+        assert.ok(!r.isError, `${tool}: ${text(r).join("\n")}`);
+        return JSON.parse(text(r).at(-1));
+      },
+      async inPage(code, args) {
+        return (await this.call("execute", { code: `return await page.evaluate(() => (${code}));`, ...args })).result;
+      },
+    };
+  };
+
+  test.before(async () => {
+    site = http.createServer((req, res) => {
+      const send = (type, body) => { res.writeHead(200, { "content-type": type }); res.end(body); };
+      const { pathname } = new URL(req.url, "http://x");
+      if (pathname === "/probe.js") return send("text/javascript", PROBE);
+      if (pathname === "/app.js") return send("text/javascript", "const header = 'x-shop-signature';");
+      if (pathname.startsWith("/api/")) return send("application/json", "{\"stock\":3}");
+      return send("text/html", PAGE);
+    });
+    await new Promise((r) => site.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${site.address().port}`;
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-stealth-"));
+    profileDir = makeProfileDir("stealth-broker");
+    const env = { LOCALAPPDATA: home, XDG_STATE_HOME: home, BROWSER_HEADLESS_ENABLE: headfulRequested() ? "false" : "true", BROWSER_RELAY_STEALTH: "true" };
+    const keyFile = keyFileFor(env);
+    const pipe = testPipe("stealth");
+    broker = await startBroker({ pipe, profileDir, env, keyFile, log: (m) => logs.push(m), deps: { cookieBridge: () => ({ braveReady: async () => {}, status: () => ({}) }) } });
+    const key = loadOrCreateKey(keyFile);
+    [stealthed, plain] = [session("stealthed", pipe, key), session("plain", pipe, key)];
+    await Promise.all([stealthed.connect(), plain.connect()]);
+    await plain.call("stealth_apply", { off: true });
+    await Promise.all([stealthed, plain].map((s) => s.call("navigation_go-to", { url: `${base}/`, includeSnapshot: false })));
+  });
+
+  test.after(async () => {
+    for (const c of clients) await c.close().catch(() => {});
+    if (broker) await broker.close("test done");
+    if (site) { site.closeAllConnections(); site.close(); }
+    if (profileDir) await removeProfile(profileDir).catch(() => {});
+    if (home) fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  test("only the session that turned it off can be told from an ordinary Brave; navigator.webdriver is false for both", async () => {
+    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
+    assert.notDeepStrictEqual(await plain.inPage("consoleLeaks()"), {});
+    if (headfulRequested()) for (const s of [stealthed, plain]) assert.strictEqual(await s.inPage("navigator.webdriver"), false);
+  });
+
+  test("a tab opened later is quiet from its first page", async () => {
+    const { tabId } = await stealthed.call("tabs_new", { url: `${base}/` });
+    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()", { tabId }), {});
+    await stealthed.call("tabs_close", { tabId });
+  });
+
+  test("the tools work: snapshot and click by ref, form_fill, screenshot, network_log, script_search, site_report, emulate_device", async () => {
+    const tree = (await stealthed.call("a11y_take-aria-snapshot")).output;
+    const ref = /button "Buy" \[ref=(e\d+)\]/.exec(tree)[1];
+    await stealthed.call("interaction_click", { selector: ref });
+    assert.strictEqual(await stealthed.inPage("document.title"), "bought");
+    await stealthed.call("form_fill", { fields: [{ selector: "#name", value: "Ada" }] });
+    assert.strictEqual(await stealthed.inPage("document.getElementById('name').value"), "Ada");
+    assert.ok((await stealthed.raw("content_take-screenshot", { includeBase64: true })).content.length > 0);
+    assert.strictEqual((await stealthed.call("network_log", { urlFilter: "/api/stock" })).requests.length, 1);
+    assert.ok(JSON.stringify(await stealthed.call("script_search", { query: "x-shop-signature" })).includes("/app.js"));
+    await stealthed.call("site_report");
+    await stealthed.call("emulate_device", { userAgent: IPHONE });
+    await stealthed.call("navigation_reload", { includeSnapshot: false });
+    assert.match(await stealthed.inPage("navigator.userAgent"), /iPhone/);
+    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
+    await stealthed.call("emulate_device", { reset: true });
+    await stealthed.call("navigation_reload", { includeSnapshot: false });
+  });
+
+  test("interaction_scroll turns the wheel, over the page and not over the inner list, and ends exactly where it was asked to", async () => {
+    const scrolled = async (s, args) => {
+      const r = await s.call("interaction_scroll", args);
+      await until(async () => (await s.inPage("scrollY")) === r.after.y, 3000, `the page to be at ${r.after.y}`);
+      await new Promise((ok) => setTimeout(ok, 300));
+      return { mode: r.mode, before: r.before.y, after: r.after.y, still: await s.inPage("scrollY") };
+    };
+    const wheels = (s) => s.inPage("input.filter((e) => e.type === 'wheel').length");
+    assert.deepStrictEqual(await scrolled(stealthed, { dy: 730 }), { mode: "by", before: 0, after: 730, still: 730 });
+    assert.ok((await wheels(stealthed)) >= 3);
+    assert.strictEqual(await stealthed.inPage("document.getElementById('list').scrollTop"), 0);
+    assert.deepStrictEqual(await scrolled(stealthed, { mode: "to", y: 100 }), { mode: "to", before: 730, after: 100, still: 100 });
+    const max = await stealthed.inPage("document.documentElement.scrollHeight - document.documentElement.clientHeight");
+    assert.deepStrictEqual(await scrolled(stealthed, { mode: "bottom" }), { mode: "bottom", before: 100, after: max, still: max });
+    const n = await wheels(stealthed);
+    await stealthed.call("execute", { code: "await callTool('interaction_scroll', { mode: 'top' });" });
+    assert.strictEqual(await stealthed.inPage("scrollY"), 0);
+    assert.ok((await wheels(stealthed)) > n, "also from inside execute");
+    await stealthed.call("interaction_scroll", { selector: "#list", dy: 50 });
+    assert.strictEqual(await stealthed.inPage("document.getElementById('list').scrollTop"), 50);
+    assert.match(await stealthed.text("interaction_scroll", { mode: "by" }), /requires dx and\/or dy/);
+
+    assert.deepStrictEqual(await scrolled(plain, { dy: 730 }), { mode: "by", before: 0, after: 730, still: 730 });
+    assert.strictEqual(await wheels(plain), 0, "without stealth it jumps, as before");
+  });
+
+  test("lighthouse_audit runs", async () => {
+    const { categories } = await stealthed.call("lighthouse_audit", { url: `${base}/` });
+    for (const [name, score] of Object.entries(categories)) assert.ok(score > 0 || score.score > 0, `${name}: ${JSON.stringify(score)}`);
+    assert.strictEqual(Object.keys(categories).length, 4);
+  });
+
+  test("console messages: the stealthed session is told why there are none, gets them back with off: true, and loses them again with stealth_apply", async () => {
+    assert.match(await stealthed.text("o11y_get-console-messages"), /stealth_apply.*off/s);
+    assert.ok(!/hello from the page/.test(await stealthed.text("o11y_get-console-messages")));
+    const theirs = await plain.text("o11y_get-console-messages");
+    assert.match(theirs, /hello from the page/);
+    assert.ok(!/stealth_apply/.test(theirs));
+    await stealthed.call("stealth_apply", { off: true });
+    await stealthed.call("navigation_reload", { includeSnapshot: false });
+    const back = await stealthed.text("o11y_get-console-messages");
+    assert.match(back, /hello from the page/);
+    assert.ok(!/stealth_apply/.test(back));
+    assert.notDeepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
+    assert.match((await stealthed.call("stealth_apply")).note, /^Reload what is open in main/);
+    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
+  });
+
+  test("quiet mode never gave up", () => {
+    assert.deepStrictEqual(logs.filter((l) => /quiet mode/.test(l)), []);
+  });
+});

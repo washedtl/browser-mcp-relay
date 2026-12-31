@@ -41,6 +41,8 @@ const SERIAL_FILES = [
   "shim.test.js",
   "site-report.test.js",
   "snapshot-refs.test.js",
+  "stealth-broker.test.js",
+  "stealth.test.js",
   "upstream-contract.test.js",
   "window-pages.test.js",
 ];
