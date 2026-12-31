@@ -182,6 +182,66 @@ test.describe("stealth on a real Brave", { skip: braveAvailable() ? false : "Bra
     await page.close();
   });
 
+  test("the page sees a hand: a path to the button, a held press, keys for a filled field, wheel notches", async () => {
+    const page = await stealthTab(`${base}/page`);
+    await page.click("#buy");
+    await page.fill("#name", "Ada L");
+    await page.fill("#long", "z".repeat(200));
+    await page.mouse.move(600, 300); // clear of the frames, which would get the wheel once they scroll under it
+    await page.mouse.wheel(0, 500);
+    await page.waitForFunction(() => window.input.reduce((n, e) => n + (e.dy || 0), 0) >= 500); // they reach the page a frame late
+    assert.strictEqual(await page.evaluate(() => Math.round(window.scrollY)), 500);
+    const seen = await page.evaluate(() => window.input);
+    const of = (type) => seen.filter((e) => e.type === type);
+    assert.ok(seen.every((e) => e.trusted));
+    const [down, up] = [of("mousedown")[0], of("mouseup")[0]];
+    const before = of("mousemove").filter((e) => e.at <= down.at);
+    assert.ok(before.length >= 4, `${before.length} moves before the click`);
+    assert.ok(new Set(before.map((e) => `${e.x},${e.y}`)).size >= 4, "at different places");
+    assert.ok(up.at - down.at >= 40 && up.at - down.at < 400, `held ${up.at - down.at} ms`);
+    assert.strictEqual(await page.title(), "bought");
+    assert.strictEqual(await page.inputValue("#name"), "Ada L");
+    assert.deepStrictEqual(of("keydown").map((e) => e.key), ["Shift", "A", "d", "a", " ", "Shift", "L"]);
+    assert.deepStrictEqual(of("keydown").filter((e) => e.key.length === 1).map((e) => [e.code, e.shift]), [["KeyA", true], ["KeyD", false], ["KeyA", false], ["Space", false], ["KeyL", true]]);
+    const typed = of("input").filter((e) => e.data && e.data.length === 1);
+    assert.deepStrictEqual(typed.map((e) => [e.data, e.inputType]), [..."Ada L"].map((c) => [c, "insertText"]));
+    assert.strictEqual(await page.inputValue("#long"), "z".repeat(200));
+    assert.deepStrictEqual(of("wheel").map((e) => e.dy), [100, 100, 100, 100, 100]);
+    await page.close();
+  });
+
+  test("hover, drag, double click, key presses, a select and a checkbox behave as they do without stealth", async () => {
+    const page = await stealthTab(`${base}/page`);
+    await page.setContent(`<style>*{font:16px sans-serif}#menu:hover #item{visibility:visible}#item{visibility:hidden}div{width:200px;height:60px;margin:20px;background:#ddd}</style>
+      <div id=menu>menu<b id=item>item</b></div><div id=dbl ondblclick="this.textContent='twice'">once</div>
+      <input id=box type=checkbox><select id=sel><option>a<option>b</select><input id=t>
+      <div id=drop></div><div id=drag style="position:absolute;left:300px;top:20px;margin:0"></div>
+      <script>drag.onmousedown=()=>{document.onmousemove=(e)=>{drag.style.left=e.clientX-100+'px';drag.style.top=e.clientY-30+'px'};document.onmouseup=()=>{document.onmousemove=null}}</script>`);
+    await page.hover("#menu");
+    assert.strictEqual(await page.locator("#item").isVisible(), true);
+    await page.click("#item");
+    await page.dblclick("#dbl");
+    assert.strictEqual(await page.locator("#dbl").textContent(), "twice");
+    await page.check("#box");
+    assert.strictEqual(await page.isChecked("#box"), true);
+    await page.selectOption("#sel", "b");
+    assert.strictEqual(await page.inputValue("#sel"), "b");
+    await page.click("#t");
+    await page.keyboard.type("no");
+    await page.keyboard.press("Control+A");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("yes");
+    assert.strictEqual(await page.inputValue("#t"), "yes");
+    const [a, b] = [await page.locator("#drag").boundingBox(), await page.locator("#drop").boundingBox()];
+    await page.mouse.move(a.x + 100, a.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 100, b.y + 30);
+    await page.mouse.up();
+    const end = await page.locator("#drag").boundingBox();
+    assert.ok(Math.abs(end.x - b.x) <= 1 && Math.abs(end.y - b.y) <= 1, JSON.stringify([end, b]));
+    await page.close();
+  });
+
   test("workers and service workers: quiet, and Playwright can still run code in them", async () => {
     const page = await stealthTab(`${base}/page`);
     const [worker] = await Promise.all([page.waitForEvent("worker"), page.evaluate(() => { window.w = new Worker("/worker.js"); })]);

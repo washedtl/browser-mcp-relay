@@ -45,7 +45,9 @@
 //                     reply or Target.attachedToTarget event announced it.
 //
 // A quiet tab (stealth_apply): what a client sends it and hears from it also
-// passes through quiet-runtime.js, which keeps its Runtime domain closed.
+// passes through quiet-runtime.js, which keeps its Runtime domain closed, and
+// its Input.* commands through human-input.js, which sends them at a person's
+// pace.
 
 "use strict";
 
@@ -53,6 +55,7 @@ const { EventEmitter } = require("node:events");
 const crypto = require("node:crypto");
 const http = require("node:http");
 const { QuietRuntime } = require("./quiet-runtime.js");
+const { HumanInput } = require("./human-input.js");
 
 const REDACTED = "<redacted>";
 
@@ -248,13 +251,16 @@ class CdpProxy {
     this.secret = crypto.randomBytes(32).toString("hex"); // 256 bits
     this.port = null;
     this.wsUrl = null;
+    // a command of our own on a client's session, while the session is there
+    const call = async (method, params, sessionId) => (this._owner.has(sessionId) ? this._pipe.call(method, params, { sessionId, timeoutMs: QUIET_CALL_TIMEOUT_MS }) : null);
     /** Which tabs are quiet: quiet.set(targetId, on). */
     this.quiet = new QuietRuntime({
       defaultOn: quiet,
       log: (m) => this._log(`cdp proxy: ${m}`),
-      call: (method, params, sessionId) => this._pipe.call(method, params, { sessionId, timeoutMs: QUIET_CALL_TIMEOUT_MS }),
+      call,
       emit: (sessionId, method, params) => this._toOwner({ method, params, sessionId }),
     });
+    this._human = new HumanInput({ call });
   }
 
   /** @returns {Promise<{wsUrl: string, port: number}>} */
@@ -392,6 +398,7 @@ class CdpProxy {
 
   _disown(sessionId) {
     this.quiet.detached(sessionId);
+    this._human.forget(sessionId);
     const c = this._owner.get(sessionId);
     if (c) c.sessions.delete(sessionId);
     this._owner.delete(sessionId);
@@ -432,8 +439,14 @@ class CdpProxy {
       target = msg.sessionId;
     }
     const { msg: toBrave, answer } = this.quiet.command(msg);
-    if (toBrave) this._forward(client, toBrave, target);
-    else Promise.resolve(answer).then((result) => this._toClient(client, { id: msg.id, result, sessionId: msg.sessionId }));
+    const reply = (result) => this._toClient(client, { id: msg.id, result, sessionId: msg.sessionId });
+    if (!toBrave) Promise.resolve(answer).then(reply);
+    else if (msg.method.startsWith("Input.") && this.quiet.isQuiet(msg.sessionId)) {
+      this._human.handle(toBrave, {
+        forward: (m) => { if (this._owner.get(msg.sessionId) === client) this._forward(client, m, target); },
+        answer: reply,
+      });
+    } else this._forward(client, toBrave, target);
   }
 
   _forward(client, msg, target) {
@@ -513,6 +526,7 @@ class CdpProxy {
 
   _onPipeClose() {
     this._pending.clear();
+    for (const s of this._owner.keys()) this._human.forget(s);
     this.quiet.reset();
     // Every session died with this Brave: forget them now (synchronously), so
     // a relaunched Brave behind the same URL never sees the old ids.

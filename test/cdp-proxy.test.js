@@ -668,3 +668,33 @@ test("quiet: a client that leaves takes its sessions with it", async (t) => {
   client.ws.close();
   await until(() => !proxy.quiet.isQuiet(s), 3000, "the client's sessions to be forgotten");
 });
+
+test("quiet: a click on a quiet tab reaches Brave as a path and a held button; on any other tab as it was sent", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const [quiet, plain] = [await page({ targetId: "T1", type: "page" }), await page({ targetId: "T2", type: "page" })];
+  const click = (s) => Promise.all(["mouseMoved", "mousePressed", "mouseReleased"].map((type) => (
+    client.send("Input.dispatchMouseEvent", { type, x: 300, y: 200, buttons: type === "mousePressed" ? 1 : 0 }, s))));
+  const replies = await Promise.all([click(quiet), click(plain)]);
+  assert.ok(replies.flat().every((r) => r.result), "every command is answered, once");
+  const sent = (s) => fake.sent("Input.dispatchMouseEvent").filter((m) => m.sessionId === s).map((m) => m.params.type);
+  assert.deepStrictEqual(sent(plain), ["mouseMoved", "mousePressed", "mouseReleased"]);
+  assert.ok(sent(quiet).length > 5, String(sent(quiet)));
+  assert.deepStrictEqual(sent(quiet).slice(-3), ["mouseMoved", "mousePressed", "mouseReleased"]);
+});
+
+test("quiet: filled text is typed and answered once; a session that leaves mid-click gets nothing more", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  assert.deepStrictEqual((await client.send("Input.insertText", { text: "ab" }, s)).result, {});
+  assert.deepStrictEqual(fake.sent("Input.dispatchKeyEvent").map((m) => m.params.key), ["a", "a", "b", "b"]);
+  assert.strictEqual(fake.sent("Input.insertText").length, 0);
+  client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, buttons: 1 }, s);
+  client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, buttons: 0 }, s);
+  client.ws.close();
+  await until(() => !proxy.quiet.isQuiet(s), 3000, "the client to be gone");
+  const n = fake.sent("Input.dispatchMouseEvent").length;
+  await sleep(300);
+  assert.strictEqual(fake.sent("Input.dispatchMouseEvent").length, n);
+});
