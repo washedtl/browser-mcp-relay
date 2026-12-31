@@ -34,6 +34,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { unknownTabId } = require("../own-tools/_tabs.js");
 const { claimPipe, resolveEndpoint, brokerHome, keyFileFor, loadOrCreateKey, restoreKeyFile, verifyPipeOwner, serverHello, settingsHash } = require("./pipe-server.js");
 
 const MINUTE = 60_000;
@@ -282,8 +283,6 @@ function tabKeyOf(tabId) {
   }
   return tabKey;
 }
-
-const unknownTabMessage = (tabKey) => `unknown tabId ${JSON.stringify(tabKey)}; call tabs_new or tabs_list`;
 
 // Playwright colours its error text for a terminal; in a tool result the codes are noise.
 const stripAnsi = (s) => String(s).replace(/\u001b\[[0-9;]*m/g, "");
@@ -700,7 +699,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       // sessionless (scenario store): no context, no window, no Brave
       if (!entry.pageTool) return await runUpstream(up, null, entry, parsed.data);
       // only tabs_new and fingerprint_log open tabs (W2D); main always exists
-      if (!knownTab(connId, tabKey)) return errorResult(`Error: ${unknownTabMessage(tabKey)}`);
+      if (!knownTab(connId, tabKey)) return errorResult(`Error: ${unknownTabId(tabKey)}`);
       const ctx = await registry.getCtx(connId, tabKey);
       checkProxyCredentials();
       const notice = registry.takeResetNotice(connId, tabKey) || (name === "o11y_get-console-messages" && stealth.covers(ctx.page) ? NO_CONSOLE_NOTICE : null);

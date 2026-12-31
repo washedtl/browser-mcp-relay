@@ -2,6 +2,8 @@
 // is documented in index.js. The one place a call is routed to a tab, shared
 // by legacy mode (RelayServer + LegacyTabs) and the broker (W2E).
 
+const { unknownTabId } = require("./_tabs.js");
+
 /** Does the tool act on a tab (routed by args.tabId)? */
 function isRouted(tool) {
   return tool.needsBrave !== false && tool.needsPage !== false;
@@ -25,7 +27,7 @@ async function toolContext(registry, connId, tool, args, { context, cdpUrl, rela
     throw new Error(`tabId must be a non-empty string (got ${JSON.stringify(args.tabId)})`);
   }
   if (tabKey !== "main" && !(await registry.listTabs(connId)).some((t) => t.tabKey === tabKey)) {
-    throw new Error(`unknown tabId ${JSON.stringify(tabKey)}; call tabs_new or tabs_list`);
+    throw new Error(unknownTabId(tabKey));
   }
   // Read fields, don't spread: upstream's session context exposes page as a getter.
   const session = await registry.getCtx(connId, tabKey);

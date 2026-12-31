@@ -198,7 +198,7 @@ test("fingerprint_log: a page whose breakpoints take long starts after three sec
 test("fingerprint_log: the name of the notebook can't be told from that of its script, which a page may get to see", async () => {
   const { source } = await openRecorded({});
   const [, notes] = source.match(/^const _(\w{32}) = /);
-  const [, script] = source.match(/sourceURL=([\w-]{36})\/start$/);
+  const [, script] = source.match(/sourceURL=([\w-]{36})\/start\/\d+$/);
   assert.notStrictEqual(notes, script.replaceAll("-", ""));
 });
 
@@ -269,6 +269,14 @@ test("fingerprint_log: in legacy mode start records in the tab it is called in, 
   const started = await run(fingerprintLog, { action: "start", tabId: "t5" }, { page, registry: { scope: "context" }, connId: "legacy" });
   assert.ok(session.sent.includes("Debugger.enable"));
   assert.match(started.note, /^Recording starts with the next page/);
+});
+
+test("fingerprint_log: in legacy mode it says to open a page first, as that opens in another tab", async () => {
+  const { page, session } = fakePage();
+  page.url = () => "about:blank";
+  const r = await run(fingerprintLog, { action: "start" }, { page, registry: { scope: "context" }, connId: "legacy" });
+  assert.match(r.error, /open the page first/);
+  assert.deepStrictEqual(session.sent, []);
 });
 
 test("fingerprint_log: a tab it opened and can't record in is closed again", async () => {

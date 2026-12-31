@@ -2,7 +2,7 @@
 
 ## v0.8.0 — see what a site checks
 
-Upgrading from v0.7.x: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. Restart your MCP client to see the two new tools. No dependency changes, and nothing to change in your MCP config.
+Upgrading from v0.7.x: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. Restart your MCP client to see the two new tools; in a session that stays open, call `stealth_apply` again if you had it on. No dependency changes, and nothing to change in your MCP config.
 
 - **New: `fingerprint_log`.** Records which script of a page checks what about your browser: navigator, screen, plugins, canvas, WebGL, audio, fonts and more, also from iframes, workers and code made on the fly, which is counted for the script that made it. `start` opens a new tab, you open the page there, and read. The page goes on while its checks are noted, and none of the browser's functions is changed. That tab has its own cookies and no logins, so that your other tabs don't notice it. Each page in it starts about 0.2 seconds later, so it is off until you start it.
 - **New: `scripts_save`.** Writes all of a page's JavaScript and WebAssembly to a folder, with an `index.json` that says which script made which. With `fingerprint_log` running, code that ran once, which the browser would drop, is in it too. Only what a worker or an iframe of another site ran before it ended is not, and the answer says so.

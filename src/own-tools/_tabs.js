@@ -7,13 +7,17 @@ async function connectionTabs({ registry, connId }) {
   return registry ? registry.listTabs(connId) : [];
 }
 
+const unknownTabId = (tabKey) => `unknown tabId ${JSON.stringify(tabKey)}; ` + (hasOwnContext(tabKey)
+  ? "the recording's tab was closed, or the relay's broker restarted: call fingerprint_log with action: \"start\" again"
+  : "call tabs_new or tabs_list");
+
 /** The tab args.tabId names → { tab } or { error } (prefixed with the tool name). */
 async function pickTab(tool, args, ctx) {
   if (typeof args.tabId !== "string" || args.tabId === "") {
     return { error: `${tool}: tabId is required (from tabs_new / tabs_list)` };
   }
   const tab = (await connectionTabs(ctx)).find((t) => t.tabKey === args.tabId);
-  return tab ? { tab } : { error: `${tool}: unknown tabId ${JSON.stringify(args.tabId)}; call tabs_new or tabs_list` };
+  return tab ? { tab } : { error: `${tool}: ${unknownTabId(args.tabId)}` };
 }
 
 // tabIds are unique per process (one broker, or one legacy relay), and start
@@ -41,4 +45,4 @@ function safeUrl(page) {
   try { return page.url(); } catch { return ""; }
 }
 
-module.exports = { connectionTabs, pickTab, newTabId, hasOwnContext, RECORDED, legacyNote, safeUrl };
+module.exports = { connectionTabs, pickTab, unknownTabId, newTabId, hasOwnContext, RECORDED, legacyNote, safeUrl };

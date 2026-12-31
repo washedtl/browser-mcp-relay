@@ -44,6 +44,7 @@ module.exports = {
     const action = _args?.action ?? "read";
     if (!ACTIONS.includes(action)) return errorResult(`fingerprint_log: action must be one of ${ACTIONS.join(", ")} (got ${JSON.stringify(action)})`);
     if (action === "start") {
+      if (registry?.scope === "context" && page.url() === "about:blank") return errorResult("fingerprint_log: open the page first, then start, then reload it: in legacy mode the first page opens in another tab than this one.");
       // Other tabs of the shared Brave must not notice (inOwnContext, window-pages.js). In legacy mode it belongs to one session, and upstream's tools can't act in a second tab.
       const opened = registry?.scope === "connection" && !hasOwnContext(tabId) && newTabId(RECORDED);
       if (opened) {

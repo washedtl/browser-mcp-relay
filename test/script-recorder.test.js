@@ -368,6 +368,17 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     }, "the click's read");
   });
 
+  test("started once more, it begins from nothing, and the page that is open isn't taken for one recorded from its start", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/check`);
+    await reads("/worker.js", "WorkerNavigator.userAgent");
+    const again = await log("start");
+    assert.deepStrictEqual(again.pages.map((p) => [p.url, p.scripts]), [[`${base}/check`, []]]);
+    assert.match((await own(scriptsSave, { outputDir: path.join(tmp, "again") })).note, /from its start/);
+    await ctx.page.reload();
+    assert.strictEqual(scriptOf(await log(), "/bot.js?v=1").checks["Navigator.webdriver"], 2);
+  });
+
   test("the pages before the open one are kept, the last five in all", async () => {
     await log("start");
     for (let i = 1; i <= 7; i++) await ctx.page.goto(`${base}/page${i}`);
@@ -380,7 +391,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
       ctx.page.goto(`${i % 2 ? base : other}/check`).catch(() => {});
       await new Promise((r) => setTimeout(r, i * 12));
     }
-    await ctx.page.goto(`${base}/check`);
+    await until(() => ctx.page.goto(`${base}/check`).catch(() => {}), "the last of them to give way"); // on a slow computer it can still cut this one off
     assert.ok(scriptOf(await log(), "/bot.js").checks["Navigator.webdriver"]);
   });
 
@@ -405,7 +416,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     names.length = 0; // those of the page that is open
     await ctx.page.goto(`${base}/quiet`);
     await cdp.detach();
-    return names.some((n) => n.endsWith("/start"));
+    return names.some((n) => /\/start\/\d+$/.test(n));
   };
 
   test("stop, and a start that failed, leave nothing in the tab", async () => {
@@ -597,6 +608,9 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.ok(entries.some((e) => e.kind === "inline" && textOf(saved, e).startsWith("function inline()")));
     assert.ok(entries.some((e) => e.in === "worker" && e.url === `${base}/worker.js`));
     assert.ok(entries.some((e) => e.url === `${other}/frame`));
+    assert.strictEqual(saved.note, undefined, "there is none of the relay's own yet");
+    await ctx.page.evaluate(() => 1);
+    assert.match((await own(scriptsSave, { outputDir: path.join(tmp, "all-and-own") })).note, /the relay's own/);
     const inner = entries.find((e) => e.kind === "generated" && textOf(saved, e) === "navigator.deviceMemory");
     const outer = entries.find((e) => e.file === inner.madeBy);
     assert.deepStrictEqual([outer.kind, textOf(saved, outer), outer.madeBy], ["generated", "eval('navigator.deviceMemory')", bot.file]);

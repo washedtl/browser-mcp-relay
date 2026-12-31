@@ -31,12 +31,12 @@ const { READS, collect, notebook } = require("./fingerprint-reads.js");
 
 // Names a page can't guess, or it could use them to hide its own code.
 const OWN = randomUUID();
-const START = `${OWN}/start`;
+const startOf = ({ number }) => `${OWN}/start/${number}`; // not that of a recording before, in a page that is still open
 const ASK = `${OWN}/ask`;
 const ours = (code, name = ASK) => `${code}\n//# sourceURL=${name}`;
 const NOTES = `_${randomUUID().replaceAll("-", "")}`; // not to be told from the others, which a stack may show
-const startScript = ({ kind, number }) => `const ${NOTES} = (${notebook})(${number}, "${NOTES}", "${OWN}", ${2 * MAX_CALLS}, (${collect})(${JSON.stringify(READS)}).functions);
-${kind === "worker" ? "" : `{
+const startScript = (t) => `const ${NOTES} = (${notebook})(${t.number}, "${NOTES}", "${OWN}", ${2 * MAX_CALLS}, (${collect})(${JSON.stringify(READS)}).functions);
+${t.kind === "worker" ? "" : `{
   const find = document.querySelector.bind(document);
   new MutationObserver((_, seen) => {
     if (!find("script")) return;
@@ -44,7 +44,7 @@ ${kind === "worker" ? "" : `{
     for (let i = 0; i < 20 && !${NOTES}.watched(); i++) debugger; // again if a "go on" meant for the page before ends it
   }).observe(document, { childList: true, subtree: true });
 }`}
-//# sourceURL=${START}`;
+//# sourceURL=${startOf(t)}`;
 
 const MAX_PAGES = 5;
 const MAX_SCRIPTS = 20_000; // of one session
@@ -209,7 +209,7 @@ class ScriptRecorder {
     };
     const onScript = (e) => {
       const script = describe(e);
-      if (script.url === START) this.documentStart(t, script);
+      if (script.url === startOf(t)) this.documentStart(t, script);
       else if (script.url.startsWith(OWN)) return this.called(t, script.url);
       t.scripts.add(script);
       if (t.scripts.size > MAX_SCRIPTS) t.scripts.dropOldest();
@@ -282,7 +282,7 @@ class ScriptRecorder {
 
   async paused(t, { callFrames: [frame] }) {
     const script = t.scripts.get(frame?.location.scriptId);
-    if (this.targets.get(t.session) === t && script?.url === START) await this.arm(t, script.contextId);
+    if (this.targets.get(t.session) === t && script?.url === startOf(t)) await this.arm(t, script.contextId);
     t.session.send("Debugger.resume").catch(() => {});
   }
 
