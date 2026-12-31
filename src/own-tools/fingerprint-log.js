@@ -10,6 +10,7 @@ const { startRecording, recorderOf } = require("../script-recorder.js");
 const ACTIONS = ["start", "read", "stop"];
 const MAX_RESULT_CHARS = 30_000;
 const MAX_URL_CHARS = 300;
+const ELSEWHERE = "To go on, open another page in it and start again, or start without a tabId.";
 
 /** The report, shortened to what fits: the newest page first, and of each page the scripts that check the most. */
 function shorten({ pages, ...report }) {
@@ -55,8 +56,9 @@ module.exports = {
         await startRecording(page, waitMs);
       } catch (e) {
         if (opened) await registry.closeTab(connId, opened);
-        return errorResult(`fingerprint_log: not started: ${e.message}. A dialog may be open, or the page busy; try again.`);
+        return errorResult(`fingerprint_log: not started: ${e.message ? `${e.message}. A dialog may be open, or the page busy; try again.` : `the tab has crashed or closed. ${ELSEWHERE}`}`);
       }
+      if (recorderOf(page).gaveUp) return errorResult(`fingerprint_log: not started: the page open in this tab has over 20,000 scripts. ${ELSEWHERE}`);
     }
     const recorder = recorderOf(page);
     if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab. Pass the tabId that action: "start" gave, or start now.');
@@ -71,6 +73,7 @@ module.exports = {
       silent && `${silent} of the page's documents and workers gave no answer (a dialog is open, or their code is busy): what they checked lately is missing. Read again later.`,
       has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. It helps to start once more without a tabId (in broker mode that opens a new tab).",
       has("stoppedWatching") && "stoppedWatching: called over 10,000 times in the page, and left alone from then on: later calls, also by other scripts, are not in the log.",
+      action !== "start" && recorder.gaveUp && "Recording ended by itself: the page made over 20,000 scripts (it keeps generating code), and to record them all would hold up the relay. What was seen until then is listed. " + ELSEWHERE,
     ].filter(Boolean);
     return { content: [{ type: "text", text: JSON.stringify({ ...(action === "start" && hasOwnContext(tabId) && { tabId }), ...shorten(report), ...(notes.length && { note: notes.join(" ") }) }) }] };
   },

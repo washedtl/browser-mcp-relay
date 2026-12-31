@@ -47,7 +47,7 @@ ${t.kind === "worker" ? "" : `{
 //# sourceURL=${startOf(t)}`;
 
 const MAX_PAGES = 5;
-const MAX_SCRIPTS = 20_000; // of one session
+const MAX_SCRIPTS = 20_000; // of one page, iframe of another site or worker
 const KEEP_BYTES = 1e8; // of scripts that ran once and are gone from the page
 const WAIT_MS = 15_000;
 const READ_MS = 1_000;
@@ -100,16 +100,6 @@ class Scripts extends Map {
     if (!this.byHash.has(script.hash)) this.byHash.set(script.hash, []);
     this.byHash.get(script.hash).push(script);
   }
-
-  dropOldest() {
-    let old;
-    for (const s of this.values()) if (s.kind === "generated") { old = s; break; }
-    old ||= [...this.values()].at(-1);
-    this.delete(old.scriptId);
-    const same = this.byHash.get(old.hash);
-    same.splice(same.indexOf(old), 1);
-    if (!same.length) this.byHash.delete(old.hash);
-  }
 }
 
 /** The script a notebook means with what its caller() gave. */
@@ -161,6 +151,7 @@ class ScriptRecorder {
   async begin(waitMs) {
     if (this.recording) await this.end();
     this.recording = true;
+    this.gaveUp = false;
     this.pages = [newPage(this.page.url(), false)];
     await Promise.all([...this.manager._sessions.values()].filter(({ session }) => !session._closed).map(async ({ session, isMain }) => {
       const t = this.target(session, kindOf({ isMain }));
@@ -172,6 +163,15 @@ class ScriptRecorder {
         throw e;
       }
     }));
+  }
+
+  /** A page that makes code without end: Brave tells of each piece, which holds up all that goes through this process. */
+  giveUp(t) {
+    t.off();
+    t.session.send("Debugger.disable").catch(() => {});
+    if (this.gaveUp) return; // one that comes after another, and would end what was started since
+    this.gaveUp = true;
+    this.stop().catch(() => {});
   }
 
   async end() {
@@ -212,7 +212,7 @@ class ScriptRecorder {
       if (script.url === startOf(t)) this.documentStart(t, script);
       else if (script.url.startsWith(OWN)) return this.called(t, script.url);
       t.scripts.add(script);
-      if (t.scripts.size > MAX_SCRIPTS) t.scripts.dropOldest();
+      if (t.scripts.size > MAX_SCRIPTS) this.giveUp(t);
     };
     const onPaused = (e) => this.paused(t, e);
     session.on("Debugger.scriptParsed", onScript);
@@ -241,6 +241,7 @@ class ScriptRecorder {
 
   enable(t) {
     const enabled = t.session.send("Debugger.enable", { maxScriptsCacheSize: KEEP_BYTES });
+    t.session.send("Debugger.setBlackboxPatterns", { patterns: [`^(?!${OWN})`], skipAnonymous: true }).catch(() => {}); // the site's own `debugger` statements don't stop it, which it could notice
     if (t.kind !== "worker") t.startScript = t.session.send("Page.addScriptToEvaluateOnNewDocument", { source: startScript(t) });
     return Promise.all([enabled, t.startScript]);
   }
@@ -396,7 +397,7 @@ class ScriptRecorder {
     const pages = this.pages.filter((p) => p.scripts.size || p === this.pages.at(-1));
     const kinds = (s) => Object.keys(s.checks).length;
     return {
-      recording: this.recording,
+      recording: this.recording && !this.gaveUp,
       pages: pages.map((p) => ({
         url: p.url,
         scripts: [...p.scripts.values()].sort((a, b) => kinds(b) - kinds(a)).map((s) => ({ script: s.script, ...(s.in && { in: s.in }), ...(s.made.size && { generated: s.made.size }), checks: s.checks })),

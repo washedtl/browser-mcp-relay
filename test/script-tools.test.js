@@ -140,6 +140,11 @@ test("fingerprint_log: a page that gives no answer is an error at once, and noth
   assert.strictEqual((await run(fingerprintLog, {}, { page })).recording, false);
 });
 
+test("fingerprint_log: a tab that crashed says so", async () => {
+  const { page } = fakePage({ "Debugger.enable": () => { throw new Error(""); } }); // as Playwright does then
+  assert.match((await run(fingerprintLog, { action: "start" }, { page })).error, /not started: the tab has crashed or closed.*open another page/);
+});
+
 /** A recorded page that opens: our script at its start runs and stops it. `notes` is what its notebook then has. */
 async function openRecorded(notes, answers, functions = ["Navigator.webdriver"]) {
   let start;

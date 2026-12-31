@@ -32,10 +32,11 @@ const MAIN_TAB = "main";
 
 const sessionKeyOf = (connId, tabKey) => `${connId}:${tabKey}`;
 
-function resetNoticeText(reason) {
+function resetNoticeText(reason, tabKey) {
   return (
     `[browser-mcp-relay] This tab was reset because ${reason}: its page, URL, console/network buffers, ` +
-    "element refs, stubs and emulation are gone. Navigate again before relying on earlier state."
+    "element refs, stubs and emulation are gone. Navigate again before relying on earlier state." +
+    (hasOwnContext(tabKey) ? " Its recording and its logins are gone too: to record, call fingerprint_log with action: \"start\" again." : "")
   );
 }
 
@@ -345,7 +346,7 @@ class SessionRegistry {
     if (!notices || !notices.has(tabKey)) return null;
     const reason = notices.get(tabKey);
     notices.delete(tabKey);
-    return resetNoticeText(reason);
+    return resetNoticeText(reason, tabKey);
   }
 }
 

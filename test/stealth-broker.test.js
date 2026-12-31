@@ -35,6 +35,9 @@ const ADS = (other) => `<!doctype html><title>ads</title><body><script>let n = 0
 const f = document.createElement("iframe"); f.src = "${other}/ad?" + n++; document.body.append(f); if (n % 6) setTimeout(() => f.remove(), n % 6 * 25); }, 60);</script>`;
 const AD = "<script>function ad() { for (let i = 0; i < 50; i++) screen.width; return navigator.platform; } ad();</script>";
 
+// makes code nearly without a break, which Brave tells the Debugger of piece by piece
+const FLOOD = "<!doctype html><title>flood</title><script>navigator.webdriver; setInterval(() => { const end = performance.now() + 40; while (performance.now() < end) new Function('return 1')(); }, 50);</script>";
+
 test.describe("stealth_apply through the broker", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
   let base;
@@ -77,7 +80,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/app.js") return send("text/javascript", "const header = 'x-shop-signature';");
       if (pathname === "/worker.js") return send("text/javascript", "onmessage = () => {};");
-      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD };
+      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD, "/flood": FLOOD };
       if (pages[pathname]) return send("text/html", pages[pathname]);
       if (pathname.startsWith("/api/")) return send("application/json", "{\"stock\":3}");
       return send("text/html", PAGE);
@@ -192,6 +195,32 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     assert.strictEqual(await theirs.inPage("document.cookie"), "");
     assert.ok(!(await stealthed.text("cookies_export", { names: ["mine"] })).includes(base), "nor do cookies_* touch them");
     await stealthed.call("tabs_close", { tabId });
+  });
+
+  test("fingerprint_log: a page that makes code without end is recorded no more, so that it doesn't hold up the other sessions", async () => {
+    let slowest = 0;
+    let done = false;
+    const calls = (async () => {
+      while (!done) {
+        const began = Date.now();
+        await plain.inPage("1");
+        slowest = Math.max(slowest, Date.now() - began);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    })();
+    try {
+      const { tabId } = await stealthed.call("fingerprint_log", { action: "start" });
+      await stealthed.call("navigation_go-to", { tabId, url: `${base}/flood`, includeSnapshot: false });
+      await until(async () => !(await stealthed.call("fingerprint_log", { tabId })).recording, 10_000, "the recording to end");
+      const { pages, note } = await stealthed.call("fingerprint_log", { tabId });
+      assert.deepStrictEqual(pages.at(-1).scripts[0].checks, { "Navigator.webdriver": 1 });
+      assert.match(note, /20,000/);
+      await stealthed.call("tabs_close", { tabId });
+    } finally {
+      done = true;
+      await calls;
+    }
+    assert.ok(slowest < 5000, `${slowest} ms`);
   });
 
   test("lighthouse_audit runs", async () => {

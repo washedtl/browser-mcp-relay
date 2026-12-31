@@ -640,3 +640,11 @@ test("W2E: no spurious resets during a first launch or a relaunch in flight", as
   assert.match(registry.takeResetNotice("c2", MAIN_TAB), /reset/);
   assert.strictEqual(registry.takeResetNotice("c1", MAIN_TAB), null);
 });
+
+test("the notice for a recording's tab says that the recording and the logins are gone too", () => {
+  const { registry } = setup();
+  registry.noteReset("c1", "rec2", "it had no tool call for 20 min");
+  registry.noteReset("c1", "t2", "it had no tool call for 20 min");
+  assert.match(registry.takeResetNotice("c1", "rec2"), /recording and its logins are gone.*fingerprint_log.*start/);
+  assert.ok(!/recording/.test(registry.takeResetNotice("c1", "t2")));
+});

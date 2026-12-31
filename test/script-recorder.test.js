@@ -100,7 +100,7 @@ const PAGES = {
     const { toString } = frame().Function.prototype; setTimeout(() => { toString.call(Date); window.done = true; }, 100);</script>`,
   // of a script from another site Brave tells a page less, so the recorder too
   "/foreign": (other) => `<!doctype html><title>foreign</title><script src="${other}/foreign.js?a=(1)"></script>`,
-  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>for (let i = 0; i < 20100; i++) new Function("return " + i); window.later();</script>`,
+  "/thousands": () => `<!doctype html><title>thousands</title><script src="/bot.js"></script><script>window.make = (n) => { for (let i = 0; i < n; i++) new Function("return " + i); }; make(19000); window.later();</script>`,
   "/ending": (other) => `<!doctype html><title>ending</title><script>const w = new Worker(URL.createObjectURL(new Blob(["navigator.userAgent; postMessage(1)"]))); w.onmessage = () => w.terminate();</script><iframe src="${other}/frame"></iframe>`,
   // the first script comes long after the rest
   "/slow": (other) => ["<!doctype html><title>slow</title><p>text</p>", `<iframe src="${other}/slow2"></iframe><script>window.began = performance.now(); navigator.webdriver;</script>`],
@@ -110,8 +110,10 @@ const PAGES = {
   "/wrap2": () => `<!doctype html><iframe src="/worker.html"></iframe>`,
   "/worker.html": () => "<script>navigator.language; new Worker('/worker.js');</script>",
   "/handler": () => "<!doctype html><title>handler</title><body onclick='navigator.webdriver'>",
+  // as javascript-obfuscator's "debug protection" does
+  "/guard": () => `<!doctype html><title>guard</title><script>const guard = (n) => { (function () { return true; }).constructor("debugger").call("action"); guard(n + 1); }; try { guard(0); } catch {} navigator.webdriver; window.done = true;</script>`,
   "/quiet": () => "<!doctype html><title>quiet</title><p>no script</p>",
-  "/debugger": () => "<!doctype html><title>debugger</title><script>for (let i = 0; i < 20; i++) { debugger; } navigator.webdriver; window.done = true;</script>",
+  "/debugger": () => "<!doctype html><title>debugger</title><script>const began = performance.now(); for (let i = 0; i < 20; i++) { debugger; } window.stood = performance.now() - began; navigator.webdriver; window.done = true;</script>",
 };
 
 test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
@@ -496,11 +498,27 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     }
   });
 
-  test("a page that generates thousands of scripts: its files stay known", async () => {
+  test("a page that generates thousands of scripts: its files stay known; over 20,000 end the recording, and it can be started again", async () => {
     await log("start");
     await ctx.page.goto(`${base}/thousands`);
     assert.strictEqual(scriptOf(await log(), "/bot.js").checks["Navigator.maxTouchPoints"], 1);
     assert.ok((await own(scriptSearch, { query: "readCanvas" })).total > 0);
+    const { note, ...before } = await log();
+    await ctx.page.evaluate(() => window.make(2000));
+    await until(async () => !(await log()).recording, "the recording to end");
+    const { note: why, ...after } = await log();
+    assert.match(why, /20,000/);
+    assert.deepStrictEqual(after, { ...before, recording: false });
+    assert.strictEqual(note, undefined);
+    const tooMany = await fingerprintLog.handler({ action: "start" }, { page: ctx.page });
+    assert.ok(tooMany.isError);
+    assert.match(tooMany.content[0].text, /20,000.*open another page/);
+    await ctx.page.goto(`${base}/quiet`);
+    await log("start");
+    await ctx.page.goto(`${base}/check`);
+    const again = await log();
+    assert.strictEqual(scriptOf(again, "/bot.js").checks["Navigator.webdriver"], 2);
+    assert.strictEqual(again.note, undefined);
   });
 
   test("stop returns what was recorded and leaves the page alone; a new start begins empty", async () => {
@@ -530,11 +548,22 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     assert.strictEqual((await raw(fingerprintLog, { action: "go" })).isError, true);
   });
 
-  test("a page's own debugger statements don't stop it", async () => {
+  test("a page's own debugger statements don't stop it, not for a moment either, which it could notice", async () => {
     await log("start");
-    await ctx.page.goto(`${base}/debugger`);
-    await ctx.page.waitForFunction(() => window.done, null, { timeout: 5000 });
+    const stood = [];
+    for (let i = 0; i < 5; i++) {
+      await ctx.page.goto(`${base}/debugger`);
+      await ctx.page.waitForFunction(() => window.done, null, { timeout: 5000 });
+      stood.push(await ctx.page.evaluate(() => window.stood));
+    }
+    assert.ok(Math.min(...stood) < 3, `${stood} ms for 20`); // to stop and go on 20 times takes over 10
     assert.strictEqual(scriptOf(await log(), "/debugger").checks["Navigator.webdriver"], 1);
+  });
+
+  test("nor do thousands of them", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/guard`, { timeout: 10_000 });
+    assert.strictEqual(scriptOf(await log(), "/guard").checks["Navigator.webdriver"], 1);
   });
 
   test("script_search in between finds its string and doesn't end the recording", async () => {
