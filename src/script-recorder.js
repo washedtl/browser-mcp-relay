@@ -35,7 +35,7 @@ const startOf = ({ number }) => `${OWN}/start/${number}`; // not that of a recor
 const ASK = `${OWN}/ask`;
 const ours = (code, name = ASK) => `${code}\n//# sourceURL=${name}`;
 const NOTES = `_${randomUUID().replaceAll("-", "")}`; // not to be told from the others, which a stack may show
-const startScript = (t) => `const ${NOTES} = (${notebook})(${t.number}, "${NOTES}", "${OWN}", ${2 * MAX_CALLS}, (${collect})(${JSON.stringify(READS)}).functions);
+const startScript = (t) => `const ${NOTES} = (${notebook})(${t.number}, "${NOTES}", "${OWN}", ${MAX_IN_ONE_GO}, (${collect})(${JSON.stringify(READS)}).functions);
 ${t.kind === "worker" ? "" : `{
   const find = document.querySelector.bind(document);
   new MutationObserver((_, seen) => {
@@ -55,7 +55,10 @@ const ARM_MS = 3_000; // for as long, about, a page waits to start; what is not 
 const AT_ONCE = 20; // breakpoints
 const MAX_CALLS = 10_000; // of one function in one page
 const LATER_MS = 1_000;
-const AT_A_TIME = 10_000; // scripts in a second, of all recorded tabs
+const MAX_IN_ONE_GO = 5_000; // calls: Brave keeps what it has to tell until a script ends or stops, and then tells of all of it
+const MAX_CALLS_LATELY = 50_000; // of all functions together, in the whole tab
+const LATELY_MS = 10_000;
+const MAX_LISTED = 50_000; // scripts of one session, for withScripts()
 
 const NO_URL = "(unknown: code without a URL, such as a setTimeout string, a javascript: link or what the relay itself runs in the page)";
 
@@ -120,29 +123,19 @@ const kindOf = ({ isMain }) => (isMain ? "page" : isMain === undefined ? "worker
 /** Where a script runs: undefined for the page itself. */
 const placeOf = (manager, kind, script) => (kind !== "page" ? kind : script.frameId === manager._page.mainFrame()._id ? undefined : "iframe");
 
-const TOO_MANY = new Error("the page makes too many scripts: it generates code without end");
+const TOO_MANY = new Error(`too many scripts: over ${MAX_LISTED.toLocaleString("en-US")} in the page, or in an iframe or worker of it`);
 const bySession = new Map(); // CDP session id → target, or what withScripts() has instead, until the Debugger is off there
-let second = { since: 0, made: 0, by: new Map() }; // by: recorder → how many
 /**
  * The broker asks this of each Debugger.scriptParsed that comes from Brave: false for one that needn't be passed on.
  * What comes faster than Node reads it holds up every session, and by the time a recorder gets to see it far more has come in.
- * So watched calls are only counted here, and when too many scripts come in a second, the recordings and tools they come for give up.
+ * So all are counted here, and watched calls go no further.
  */
 function heard(sessionId, url) {
   const t = bySession.get(sessionId);
-  if (!t?.recorder.recording) return !t;
-  if (url.startsWith(ASK)) {
-    t.recorder.called(t, url);
-    return false;
-  }
-  const now = performance.now();
-  if (now - second.since > 1000) second = { since: now, made: 0, by: new Map() };
-  second.by.set(t.recorder, (second.by.get(t.recorder) || 0) + 1);
-  if (++second.made > AT_A_TIME) {
-    for (const [r, made] of second.by) if (made > AT_A_TIME / 10) r.giveUp();
-    second.since = 0;
-  }
-  return t.recorder.recording;
+  if (!t) return true;
+  t.heard = true;
+  if (t.recorder.recording) t.recorder.count(t, url);
+  return t.recorder.recording && !url.startsWith(ASK);
 }
 const hearNoMore = (t) => bySession.get(t.session._sessionId) === t && bySession.delete(t.session._sessionId);
 
@@ -153,6 +146,7 @@ class ScriptRecorder {
   constructor(page) {
     this.page = page;
     this.recording = false;
+    this.lately = { since: 0, calls: 0 };
     this.pages = []; // {url, whole, scripts: key → {script, in, made, checks}, late, stopped, unwatched, missed, ended, made}, the newest last
     this.targets = new Map(); // session → target
     this.books = new Set(); // the notebooks of the documents and workers there are now
@@ -193,13 +187,27 @@ class ScriptRecorder {
     }));
   }
 
+  /** Each script and each watched call that Brave tells of. */
+  count(t, url) {
+    if (!url.startsWith(ASK)) {
+      if (++t.page.made > MAX_SCRIPTS) this.giveUp();
+      return;
+    }
+    this.called(t, url);
+    const now = performance.now();
+    if (now - this.lately.since > LATELY_MS) this.lately = { since: now, calls: 0 };
+    if (++this.lately.calls > MAX_CALLS_LATELY) this.giveUp();
+  }
+
   /** Ends the recording at once, everywhere in the tab: what is told until Brave has done so has to be read as well. */
   giveUp() {
     this.gaveUp = true;
     this.recording = false;
     for (const t of this.targets.values()) {
       t.off();
-      t.session.send("Debugger.disable").catch(() => {});
+      // a worker may be in a loop without a pause, and takes no command before that ends
+      if (t.kind === "worker" && !t.waiting) t.session._parentSession.send("Target.detachFromTarget", { sessionId: t.session._sessionId }).catch(() => {});
+      else t.session.send("Debugger.disable").catch(() => {});
     }
     this.stop().catch(() => {});
   }
@@ -242,10 +250,10 @@ class ScriptRecorder {
     };
     const onScript = (e) => {
       const script = describe(e);
+      if (!t.heard) this.count(t, script.url); // legacy mode: there is no broker
       if (script.url === startOf(t)) this.documentStart(t, script);
-      else if (script.url.startsWith(OWN)) return this.called(t, script.url);
+      else if (script.url.startsWith(OWN)) return;
       t.scripts.add(script);
-      if (++t.page.made > MAX_SCRIPTS) this.giveUp();
     };
     const onPaused = (e) => this.paused(t, e);
     session.on("Debugger.scriptParsed", onScript);
@@ -290,10 +298,12 @@ class ScriptRecorder {
     made.catch(() => this.ended(session));
     const armed = within(ARM_MS, made.then(() => this.armNow(t))).catch(() => {});
     const { send } = session;
+    t.waiting = true;
     session.send = async (method, params) => {
       if (method === "Runtime.runIfWaitingForDebugger") {
         session.send = send;
         await armed;
+        t.waiting = false;
       }
       return send.call(session, method, params);
     };
@@ -499,9 +509,11 @@ function withScripts(page, session, use) {
     let later = 0;
     const onScript = (e) => { if (listed) later++; else scripts.add(describe(e)); };
     const onPaused = () => session.send("Debugger.resume").catch(() => {}); // one that began before pauses were off
-    const recorder = { recording: true, called() {} };
+    const recorder = { recording: true };
     const tooMany = new Promise((_, reject) => {
-      recorder.giveUp = () => {
+      let told = 0;
+      recorder.count = () => {
+        if (++told <= MAX_LISTED) return;
         recorder.recording = false;
         session.send("Debugger.disable").catch(() => {});
         reject(TOO_MANY);
@@ -528,4 +540,4 @@ function withScripts(page, session, use) {
 /** The sessions of the page, its iframes and its workers. */
 const sessionsOf = (page) => [...networkRecorder(page).manager._sessions.keys()].filter((s) => !s._closed); // Playwright keeps those of ended workers
 
-module.exports = { startRecording, recorderOf, withScripts, sessionsOf, heard, TOO_MANY };
+module.exports = { startRecording, recorderOf, withScripts, sessionsOf, heard, TOO_MANY, LIMITS: { MAX_SCRIPTS, MAX_CALLS, MAX_IN_ONE_GO, MAX_CALLS_LATELY, MAX_LISTED } };

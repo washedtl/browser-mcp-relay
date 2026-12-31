@@ -294,3 +294,11 @@ test("REFERENCE states how long an element screenshot waits for a hidden element
   const { VISIBLE_WAIT_MS } = require("../src/broker/upstream-inproc.js");
   assert.ok(REFERENCE.includes(`fails after ${VISIBLE_WAIT_MS / 1000} seconds with \`element is not visible\``), "the wait for an element that is hidden or has no size");
 });
+
+test("REFERENCE and the notes of fingerprint_log state the recorder's limits as the code has them", () => {
+  const { MAX_SCRIPTS, MAX_CALLS, MAX_IN_ONE_GO, MAX_CALLS_LATELY, MAX_LISTED } = require("../src/script-recorder.js").LIMITS;
+  const n = (limit) => limit.toLocaleString("en-US");
+  const notes = fs.readFileSync(path.join(REPO, "src", "own-tools", "fingerprint-log.js"), "utf8");
+  for (const said of [`called more than ${n(MAX_CALLS)} times`, `can get to ${n(MAX_CALLS + MAX_IN_ONE_GO)}`, `each ${n(MAX_IN_ONE_GO)} calls`, `over ${n(MAX_SCRIPTS)} scripts`, `over ${n(MAX_CALLS_LATELY)} watched calls`, `with over ${n(MAX_LISTED)} scripts`]) assert.ok(REFERENCE.includes(said), said);
+  for (const said of [`called over ${n(MAX_CALLS)} times`, `too many scripts (over ${n(MAX_SCRIPTS)})`, `over ${n(MAX_CALLS_LATELY)} times in ten seconds`]) assert.ok(notes.includes(said), said);
+});

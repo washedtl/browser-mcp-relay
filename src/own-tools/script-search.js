@@ -105,7 +105,7 @@ module.exports = {
     });
     const scriptsSearched = results.reduce((sum, r) => sum + (r?.searched || 0), 0);
     return { content: [{ type: "text", text: JSON.stringify({
-      scriptsSearched, ...(notSearched && { notSearched: `${notSearched} of ${results.length} frames and workers gave no answer (a dialog is open, their code is busy, or they are gone)` }), total, ...(matches.length < total && { shown: `${matches.length} (at most ${PER_SCRIPT} per script)` }), ...(!finished && { stopped: "This regex takes too long on these scripts: there may be more matches. A plain string, or [^;]* in place of .*, is faster." }), matches,
+      scriptsSearched, ...(notSearched && { notSearched: `${notSearched} of ${results.length} frames and workers gave no answer (a dialog is open, their code is busy, they have too many scripts, or they are gone)` }), total, ...(matches.length < total && { shown: `${matches.length} (at most ${PER_SCRIPT} per script)` }), ...(!finished && { stopped: "This regex takes too long on these scripts: there may be more matches. A plain string, or [^;]* in place of .*, is faster." }), matches,
       ...(total === 0 && finished && { note: "Not in the scripts loaded so far. That does not mean the site doesn't use it: a script may load later, one that ran once may be gone from memory, and a name can be put together while the code runs. network_log shows which function sent a request." }),
     }) }] };
   },

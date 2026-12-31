@@ -42,9 +42,15 @@ const FLOODS = {
   "/flood": flood(LOOP("'return 1'")),
   "/flood-workers": flood("for (let i = 0; i < 4; i++) new Worker('/flood.js');"),
   "/flood-new-workers": flood("setInterval(() => new Worker('/burst.js'), 200);"),
+  "/flood-busy-workers": flood("for (let i = 0; i < 4; i++) new Worker('/busy.js');"),
+  "/flood-reading-workers": flood("setInterval(() => new Worker('/reads.js'), 200);"),
   "/flood-calls": flood(`let i = 0; ${LOOP("'screen.width; innerWidth; //' + i++")}`),
 };
-const WORKERS = { "/worker.js": "onmessage = () => {};", "/flood.js": LOOP("'return 1'"), "/burst.js": "for (let i = 0; i < 19000; i++) new Function('return 1')(); close();" };
+const WORKERS = { "/worker.js": "onmessage = () => {};", "/flood.js": LOOP("'return 1'"), "/burst.js": "for (let i = 0; i < 19000; i++) new Function('return 1')(); close();",
+  "/busy.js": "const end = performance.now() + 6000; while (performance.now() < end) new Function('return 1')(); onmessage = () => {};", // without a pause
+  "/reads.js": "const names = Object.keys(WorkerNavigator.prototype); for (let i = 0; i < 3000; i++) for (const n of names) navigator[n]; close();" };
+/** Has much code of its own, all of it still in use, and goes on making some. */
+const HONEST = `<!doctype html><title>app</title><script>navigator.webdriver; window.kept = Array.from({ length: 12000 }, (_, i) => new Function("return " + i)); setInterval(() => new Function("return 1")(), 50);</script>`;
 
 test.describe("stealth_apply through the broker", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
@@ -88,7 +94,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/app.js") return send("text/javascript", "const header = 'x-shop-signature';");
       if (WORKERS[pathname]) return send("text/javascript", WORKERS[pathname]);
-      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD, ...FLOODS };
+      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD, "/app": HONEST, ...FLOODS };
       if (pages[pathname]) return send("text/html", pages[pathname]);
       if (pathname.startsWith("/api/")) return send("application/json", "{\"stock\":3}");
       return send("text/html", PAGE);
@@ -224,7 +230,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       await calls;
     }
     t.diagnostic(`the slowest call took ${slowest} ms`);
-    assert.ok(slowest < 5000, `${slowest} ms`);
+    assert.ok(slowest < 10_000, `${slowest} ms`); // without the limits 12 to 70 seconds; a busy computer takes 5
   }
   const open = (tabId, page) => stealthed.call("navigation_go-to", { tabId, url: `${base}${page}`, includeSnapshot: false });
   const searchAndSave = async (tabId, page) => {
@@ -236,7 +242,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     }
   };
 
-  for (const [page, tabs] of [["/flood", 1], ["/flood", 3], ["/flood-workers", 1], ["/flood-new-workers", 1], ["/flood-calls", 1]]) {
+  for (const [page, tabs] of [["/flood", 1], ["/flood", 3], ["/flood-workers", 1], ["/flood-new-workers", 1], ["/flood-busy-workers", 1], ["/flood-reading-workers", 1], ["/flood-calls", 1]]) {
     test(`fingerprint_log: ${page} in ${tabs} tab(s), which makes code without end, is recorded no more, so that it doesn't hold up the other sessions`, (t) => besideOthers(t, async () => {
       const ids = [];
       for (let i = 0; i < tabs; i++) ids.push((await stealthed.call("fingerprint_log", { action: "start" })).tabId);
@@ -260,6 +266,23 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       await stealthed.call("tabs_close", { tabId });
     }));
   }
+
+  test("a page with a lot of code of its own is searched in full, by two sessions at once, while a third records it", async () => {
+    const { tabId } = await stealthed.call("fingerprint_log", { action: "start" });
+    await open(tabId, "/app");
+    const search = async (s) => {
+      const { tabId: id } = await s.call("tabs_new");
+      await s.call("navigation_go-to", { tabId: id, url: `${base}/app`, includeSnapshot: false });
+      const found = await s.call("script_search", { tabId: id, query: "window.kept" });
+      await s.call("tabs_close", { tabId: id });
+      return found;
+    };
+    for (const { total, scriptsSearched } of await Promise.all([search(stealthed), search(plain)])) assert.ok(total === 1 && scriptsSearched > 12_000, `${total} in ${scriptsSearched}`);
+    assert.strictEqual((await stealthed.call("script_search", { tabId, query: "window.kept" })).total, 1);
+    const { recording, note } = await stealthed.call("fingerprint_log", { tabId });
+    assert.ok(recording, note);
+    await stealthed.call("tabs_close", { tabId });
+  });
 
   test("lighthouse_audit runs", async () => {
     const { categories } = await stealthed.call("lighthouse_audit", { url: `${base}/` });

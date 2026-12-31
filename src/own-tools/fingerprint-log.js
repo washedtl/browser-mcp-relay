@@ -58,7 +58,7 @@ module.exports = {
         if (opened) await registry.closeTab(connId, opened);
         return errorResult(`fingerprint_log: not started: ${e.message ? `${e.message}. A dialog may be open, or the page busy; try again.` : `the tab has crashed or closed. ${ELSEWHERE}`}`);
       }
-      if (recorderOf(page).gaveUp) return errorResult(`fingerprint_log: not started: the page open in this tab makes too many scripts. ${ELSEWHERE}`);
+      if (recorderOf(page).gaveUp) return errorResult(`fingerprint_log: not started: the page open in this tab has too many scripts (over 20,000). ${ELSEWHERE}`);
     }
     const recorder = recorderOf(page);
     if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab. Pass the tabId that action: "start" gave, or start now.');
@@ -73,7 +73,7 @@ module.exports = {
       silent && `${silent} of the page's documents and workers gave no answer (a dialog is open, or their code is busy): what they checked lately is missing. Read again later.`,
       has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. It helps to start once more without a tabId (in broker mode that opens a new tab).",
       has("stoppedWatching") && "stoppedWatching: called over 10,000 times in the page, and left alone from then on: later calls, also by other scripts, are not in the log.",
-      action !== "start" && recorder.gaveUp && "Recording ended by itself: the page makes too many scripts (over 20,000, or thousands a second), or checks the browser without end, and to record all that would hold up the relay. What was seen until then is listed. " + ELSEWHERE,
+      action !== "start" && recorder.gaveUp && "Recording ended by itself: the page makes too many scripts (over 20,000), or checks the browser without end (over 50,000 times in ten seconds), and to record all that would hold up the relay. What was seen until then is listed. " + ELSEWHERE,
     ].filter(Boolean);
     return { content: [{ type: "text", text: JSON.stringify({ ...(action === "start" && hasOwnContext(tabId) && { tabId }), ...shorten(report), ...(notes.length && { note: notes.join(" ") }) }) }] };
   },

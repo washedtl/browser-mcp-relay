@@ -116,6 +116,7 @@ const PAGES = {
   // as javascript-obfuscator's "debug protection" does
   "/guard": () => `<!doctype html><title>guard</title><script>const guard = (n) => { (function () { return true; }).constructor("debugger").call("action"); guard(n + 1); }; try { guard(0); } catch {} navigator.webdriver; window.done = true;</script>`,
   "/quiet": () => "<!doctype html><title>quiet</title><p>no script</p>",
+  "/busy-worker": () => `<!doctype html><title>busy worker</title><script>window.worker = new Worker(URL.createObjectURL(new Blob(["const end = performance.now() + 2000; while (performance.now() < end) new Function('return 1')(); onmessage = () => {};"])));</script>`,
   "/ping": () => "<!doctype html><title>ping</title><script>navigator.vendor; parent.postMessage(location.search, '*');</script>",
   "/root": () => "<html onload='navigator.vendor'><p>x</p>",
   "/moved": () => ["<!doctype html><title>moved</title><iframe src='/same'></iframe>", "<script>navigator.webdriver;</script>"],
@@ -298,7 +299,7 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     await ctx.page.goto(`${base}/locate`, { timeout: 20_000 });
     await until(async () => (await log()).pages[0].stoppedWatching?.length === 2, "both to be left alone", 15_000);
     assert.deepStrictEqual((await log()).pages[0].stoppedWatching.toSorted(), ["Date.getYear()", "Location.toString()"]);
-    assert.ok(told < 25_000, `Brave told the page's session of ${told} calls`);
+    assert.ok(told < 20_000, `Brave told the page's session of ${told} calls`);
     assert.strictEqual(await reads("/locate (inline", "Navigator.vendor"), 1);
     await until(() => sum("WorkerNavigator.language"), "what the worker reads after its loop");
   });
@@ -615,6 +616,16 @@ test.describe("the script recorder", { skip: braveAvailable() ? false : "Brave n
     const again = await log();
     assert.strictEqual(scriptOf(again, "/bot.js").checks["Navigator.webdriver"], 2);
     assert.strictEqual(again.note, undefined);
+  });
+
+  test("when a worker makes code without end, the recording ends and lets go of the worker, which takes no other command in a loop", async () => {
+    await log("start");
+    await ctx.page.goto(`${base}/busy-worker`);
+    await until(async () => !(await log()).recording, "the recording to end", 20_000);
+    await until(() => ctx.page.workers().length === 0, "the worker to be let go");
+    await ctx.page.goto(`${base}/check`);
+    await until(() => ctx.page.workers().length === 1, "the next page's worker to start");
+    await until(() => ctx.page.workers()[0].evaluate(() => navigator.userAgent), "it to answer");
   });
 
   test("stop returns what was recorded and leaves the page alone; a new start begins empty", async () => {
