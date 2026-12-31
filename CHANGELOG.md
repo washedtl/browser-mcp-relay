@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1 — dependency security updates
+
+Upgrading from v0.6.0: `git pull` and `npm install`, then `npm run broker:stop` in broker mode (the Windows default), or restart your MCP client in legacy mode (the macOS and Linux default). From v0.5.0, read the v0.6.0 notes too. Nothing to change in your MCP config.
+
+- **`npm install` no longer reports a critical advisory.** `cross-spawn` moves to 7.1.2 (command injection on Windows). It comes with the MCP SDK's client side, which the relay does not use.
+- `ws` moves to 8.23.4 (ways to exhaust memory, or to block or crash the process). The relay uses it for the Inspector and, in broker mode, for the proxy in front of Brave. Both listen on this computer only, unless you change the Inspector's address. Playwright's own bundled copy (8.17.1) is unchanged; the relay uses it only to connect to its own Brave.
+- `hono`, `@hono/node-server`, `basic-ftp`, `semver` and `@aws-sdk/xml-builder` get the fixes that fit the versions the relay pins. What is left has no compatible fix: [Limitations](docs/REFERENCE.md#limitations) says why that isn't a risk here.
+
 ## v0.6.0 — what a site runs on, what a click sent, and clicks that land
 
 Upgrading from v0.5.0: `git pull`. In broker mode (the Windows default), then run `npm run broker:stop`, or wait for the broker to exit on its own 10 minutes after its last session; the next tool call starts the new one. Restart your MCP client to see the three new tools (in legacy mode, the macOS and Linux default, restart it for the update as a whole). No dependency changes, and nothing to change in your MCP config.

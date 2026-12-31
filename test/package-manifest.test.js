@@ -23,9 +23,9 @@ test("lighthouse is an optional dependency (lighthouse_audit reports a clear err
   assert.strictEqual(lock.packages["node_modules/lighthouse"].optional, true, "lockfile marks lighthouse optional");
 });
 
-test("ws is at or above 8.21.0 (GHSA-96hv-2xvq-fx4p, GHSA-58qx-3vcg-4xpx)", () => {
+test("ws: the range starts at or above 8.21.0 (GHSA-96hv-2xvq-fx4p, GHSA-58qx-3vcg-4xpx), the locked one is at or above 8.23.4 (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525)", () => {
   assert.ok(gte(floor(pkg.dependencies.ws), [8, 21, 0]), `package.json ws range ${pkg.dependencies.ws}`);
-  assert.ok(gte(floor(lock.packages["node_modules/ws"].version), [8, 21, 0]),
+  assert.ok(gte(floor(lock.packages["node_modules/ws"].version), [8, 23, 4]),
     `locked ws ${lock.packages["node_modules/ws"].version}`);
 });
 
@@ -48,15 +48,19 @@ test("one @modelcontextprotocol/sdk in the tree: the relay and upstream (in-proc
 // the rest of lighthouse@11's tree (needs lighthouse@13).
 const LOCKED_FLOORS = [
   ["proxy-addr", [2, 0, 8], "GHSA-jqcg-44mw-7w3h"],
-  ["hono", [4, 13, 11], "GHSA-5r4p-p66f-jhc7 and 20 more"],
-  ["@hono/node-server", [1, 19, 15], "GHSA-frvp-7c67-39w9"],
+  ["hono", [4, 13, 26], "GHSA-4m76-xfj5-7975 and 5 more"],
+  ["@hono/node-server", [1, 19, 18], "GHSA-jpvv-r467-5p4w"],
   ["body-parser", [2, 4, 0], "GHSA-27r3-jxmh-p828, GHSA-v422-hmwv-36x6"],
   ["qs", [6, 16, 1], "GHSA-6pq8-jhm2-2vcw and 3 more"],
   ["fast-uri", [3, 1, 9], "GHSA-w74x-v6f9-j3xg and 10 more"],
   ["ip-address", [10, 7, 4], "GHSA-rxp7-6hxx-x8q5 and 7 more"],
   ["zod", [4, 6, 6], "GHSA-mrhx-c7xc-m3w5"],
   ["@opentelemetry/core", [2, 8, 0], "GHSA-8988-4f7v-96qf"],
-  ["ws", [7, 5, 11], "GHSA-96hv-2xvq-fx4p"],
+  ["ws", [7, 5, 16], "GHSA-37g9-w4hg-h9qr and 4 more"],
+  ["cross-spawn", [7, 1, 1], "GHSA-ghv9-86vm-4v8m and 2 more"],
+  ["semver", [5, 7, 3], "GHSA-rfgr-cjwv-66j6"],
+  ["semver", [6, 3, 2], "GHSA-rfgr-cjwv-66j6"],
+  ["semver", [7, 8, 6], "GHSA-rfgr-cjwv-66j6"],
 ];
 
 test("locked transitive packages are at or above their advisory fixes", () => {
