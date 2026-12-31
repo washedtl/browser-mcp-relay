@@ -89,6 +89,7 @@ test("buildBraveArgs: exactly the broker's flag set, nothing else", () => {
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
     "--disable-back-forward-cache",
+    "--disable-blink-features=AutomationControlled",
   ]);
 });
 

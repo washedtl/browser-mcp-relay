@@ -85,6 +85,13 @@ test("launchBrave: passes --do-not-de-elevate, as the broker's launch does", asy
   });
 });
 
+test("launchBrave: navigator.webdriver stays false, as in a Brave you opened yourself (--disable-blink-features=AutomationControlled)", async () => {
+  await withMockChromium(async (fresh, captured) => {
+    await fresh.launchBrave({ userDataDir: "/tmp/x", port: 9999, headless: false, executablePath: "/fake/brave" });
+    assert.ok(captured.launchOpts.args.includes("--disable-blink-features=AutomationControlled"), captured.launchOpts.args.join(" "));
+  });
+});
+
 test("launchBrave: ignoreDefaultArgs always includes --use-mock-keychain", async () => {
   await withMockChromium(async (fresh, captured) => {
     await fresh.launchBrave({
