@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-1831%20passing-brightgreen.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-1871%20passing-brightgreen.svg)](#)
 [![Tools](https://img.shields.io/badge/tools-77%20%2851%20forwarded%20%2B%2026%20own%29-blue.svg)](docs/REFERENCE.md#tool-catalog)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational.svg)](docs/REFERENCE.md#platform-support)
 
@@ -29,7 +29,7 @@ Your AI gets **77 commands** ("tools") for this. The relay runs on your machine:
 - **One browser for all your agents.** Every session shares one Brave, each in its own window, and parallel subagents get a tab each. A session costs about 23 MB plus its tabs, instead of a browser of its own. *(broker mode)*
 - **Logins stay.** The relay's Brave has a profile of its own, apart from the Brave you use every day, and keeps it, so you sign in once. For a login or a 2FA code your AI can bring the window to the front and let you do it, and the optional [cookie bridge](#cookie-bridge-optional) copies the logins of your everyday Chrome (Windows).
 - **It clicks what it saw.** The agent works from a snapshot of the page in which each element has a reference (`e12`). When that element is gone, the click is refused instead of landing on its neighbour. *(broker mode)*
-- **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, `site_report` tells what the site runs on, and `fingerprint_log` records which script checks your browser, and for what.
+- **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, `site_report` tells what the site runs on, and `fingerprint_log` records which scripts inspect your browser, and what they look at.
 - **Sites see an ordinary Brave.** No page is told that the browser is automated. For sites that look closer, your AI can turn on stealth: pages can't notice the debugger, and clicks, typing and scrolling take a person's time. [What it covers and what it doesn't](docs/REFERENCE.md#stealth-model). *(stealth: broker mode)*
 - **Results that fit your AI's context.** A result over 30,000 characters is cut and the full text saved to a file *(broker mode)*, and 22 specialist tools stay hidden until they are needed.
 - **It looks after itself.** A crashed Brave is started again by the next call. In broker mode idle tabs and windows close on their own.
