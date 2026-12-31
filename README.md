@@ -115,7 +115,7 @@ npm run setup
 
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` stops a dependency from downloading ~1.2 GB of Playwright browsers (Chromium, Firefox, WebKit) that the relay never uses. Without it, `npm install` takes much longer, and fails where that download is blocked. Recording video needs one small part of it: `npx playwright install ffmpeg`. Everything else works without.
 
-`npm install` ends with a count of known advisories in dependencies (none critical). Most come from the versions the relay pins (Lighthouse 11, `browser-devtools-mcp` 0.6.12), which have no compatible fix yet; [Limitations](docs/REFERENCE.md#limitations) says why those aren't reached here. Don't run `npm audit fix --force`: it downgrades `browser-devtools-mcp` to 0.1.1 and breaks the relay.
+`npm install` ends with a count of known advisories in dependencies (none critical). Most come from the versions the relay pins (Lighthouse 11, `browser-devtools-mcp` 0.6.12), which have no compatible fix yet; [Limitations](docs/REFERENCE.md#limitations) says why those aren't a risk here. Don't run `npm audit fix --force`: it downgrades `browser-devtools-mcp` to 0.1.1 and breaks the relay.
 
 The setup wizard:
 
