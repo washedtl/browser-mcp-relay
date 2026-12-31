@@ -20,8 +20,6 @@ function legacyRelay({ running = true } = {}) {
   const newPage = context.newPage;
   context.newPage = async () => withStorage(await newPage());
   context.cookies = async () => [];
-  context.scripts = [];
-  context.addInitScript = async (s) => { context.scripts.push(s); };
   const bridge = { context, cdpConnectUrl: "http://127.0.0.1:9334" };
   const counts = { ensureBrave: 0, upstream: 0 };
   const relay = new RelayServer({
@@ -81,13 +79,11 @@ test("W2D legacy: forwarded tools reject tabId (upstream would silently act on m
   assert.deepStrictEqual(counts, { ensureBrave: 0, upstream: 0 });
 });
 
-// Spec-review regression: "stealth, then navigate" — upstream opens its page
-// after stealth_apply, so the whole session context must be patched.
-test("W2D legacy: stealth_apply patches the session's context, so a page opened later is covered", async () => {
-  const { context, call } = legacyRelay();
-  const body = await call("stealth_apply", {});
-  assert.deepStrictEqual(body.applied, ["all tabs"]);
-  assert.strictEqual(context.scripts.length, 1, "context.addInitScript called once");
+test("legacy: stealth_apply says it needs the shared broker, instead of pretending", async () => {
+  const { raw } = legacyRelay();
+  const r = await raw("stealth_apply", {});
+  assert.strictEqual(r.isError, true);
+  assert.match(r.content[0].text, /BROWSER_RELAY_MODE=broker/);
 });
 
 test("W2D legacy: page-less tools (tabs_list, cookies_export) open no tab", async () => {

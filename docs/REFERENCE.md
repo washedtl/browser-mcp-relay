@@ -109,7 +109,7 @@ Tools that act on a page take an optional `tabId` (from `tabs_new`); without it 
 |---|---|---|---|
 | `cookies_export` | Export cookies as JSON (one jar, shared by every tab and session). Cookies the [cookie bridge](#cookie-bridge) copied from Chrome come back with value `"[bridge-managed]"` (`execute` can still read non-HttpOnly values: it isn't a sandbox) | `urls`, `domains`, `names` (filters), `outputPath` (keeps values out of the transcript) | Save an authed session for later |
 | `cookies_import` | Import cookies into the shared jar (skips `"[bridge-managed]"` placeholders) | `cookies` or `inputPath` (a file from `cookies_export`) | Restore an authed session |
-| `stealth_apply` | Anti-detection patches (Tier 1), all your tabs, never another session's | `languages` | Defeat trivial bot checks + the bottom 70% of fingerprint surface |
+| `stealth_apply` | Pages can't notice the debugger, and clicks, typing and scrolling happen at a person's pace: in all your tabs, never another session's. Broker mode; see [Stealth model](#stealth-model) | `off` | Open a site that blocks automated browsers |
 
 #### 💾 Downloads
 
@@ -511,6 +511,7 @@ All paths the relay needs are auto-detected by default. Override them with these
 | `BROWSER_RELAY_BROKER_PROFILE_DIR` | `<broker home>/profile` | The broker's one persistent Brave profile. The pipe name is derived from it, so two profile dirs mean two brokers. The broker removes its saved session (`Default/Sessions`) before each launch, so don't point it at a profile whose open tabs you want back. |
 | `BROWSER_RELAY_BROKER_PIPE` | `\\.\pipe\browser-mcp-relay-<user>-<hash of user + profile>` | Override the pipe (tests use a unique one). On unix (untested): `<tmpdir>/browser-mcp-relay-<uid>/<hash>.sock` in a private 0700 dir. |
 | `BROWSER_RELAY_BROKER_WINDOWS` | `cascade` | `cascade`: visible, stepped windows, one per session tab. `offscreen`: windows left of every display; they still render at full speed, and `browser_show` brings one into view. |
+| `BROWSER_RELAY_STEALTH` | unset | `true`: every tab of every session starts as after `stealth_apply` (no console messages, slower input). A session turns it off for itself with `stealth_apply` and `off: true`. See [Stealth model](#stealth-model). |
 | `BROWSER_RELAY_BROKER_IDLE_EXIT_MS` | `600000` (10 min) | The broker exits this long after its last session disconnected, closing Brave gracefully first. |
 | `BROWSER_RELAY_BROKER_BROWSER_IDLE_MS` | `1200000` (20 min) | Brave closes gracefully after this long without any tool call, even with sessions connected. The next call relaunches it (~1-2 s), and its tabs answer with a reset notice. A tab with no call for this long closes on its own too (checked once a minute). |
 | `BROWSER_RELAY_BROKER_DEELEVATE` | on | `off` keeps a broker started from an elevated session elevated, and its Brave with it. Read by the launcher from the **process env only** (the MCP server's `env` block), not from `local-config.json`. |
@@ -780,55 +781,68 @@ A deny on a subdomain (`aws.amazon.com`) stops cookies set on that host, not coo
 
 ## Stealth model
 
-`stealth_apply` is an opt-in tool that injects anti-detection JavaScript patches into every page load of the calling session, never another session's pages. In legacy (per-session pool) mode that is the whole browser context, so pages opened later are covered too; in shared-broker mode it is each of your open tabs (call it again after `tabs_new`; popups a tab opens are not patched). **Off by default** — call the tool once per session to enable. The relay's intent is to be honest about what stealth covers and where the limits are, since pretending to defeat detection you don't is worse than not trying.
+What a website can tell about the relay's Brave, and what the relay does about it. The rule behind all of it: hide the automation, never fake the browser. The relay's Brave is a real Brave, so its real values are the ones that fit together. A made-up plugin list, GPU name or permission state contradicts something else on the page and gives more away than it hides. (Up to v0.6.1, `stealth_apply` injected such values.)
 
-### Tier 1+2 — what's covered (v0.3.5)
+| | Which tabs | Modes |
+|---|---|---|
+| `navigator.webdriver` is `false`, as in a Brave you start yourself | Always, every tab | Both |
+| **Quiet tabs:** a page can't notice the attached debugger | After `stealth_apply`, or all with `BROWSER_RELAY_STEALTH=true` | Broker |
+| **Human input:** clicks, typing and scrolling at a person's pace | The same tabs | Broker |
 
-**Tier 1** (v0.3.4):
+**How to use it.** Call `stealth_apply` before opening the site. It covers the session's open tabs, the tabs it opens later and the popups they open from then on, never another session's tabs. A page that was already open needs a reload: it may have noticed the debugger while it loaded. `stealth_apply` with `off: true` ends it. To have it on for every session from the start, set `BROWSER_RELAY_STEALTH=true` in the MCP server's `env` or in `local-config.json`, then run `npm run broker:stop`; a session can still turn it off for itself. Legacy mode has no proxy between Playwright and Brave, so there `stealth_apply` returns an error that says so.
 
-| Patch | What it defeats |
-|---|---|
-| `navigator.webdriver = undefined` | Trivial `if (navigator.webdriver)` checks |
-| `navigator.plugins` faked | Bot detection that flags empty plugins arrays |
-| `navigator.languages` override | Mismatched-language flagging |
-| `navigator.permissions.query` notifications fix | The `Notification.permission === 'denied'` headless tell |
-| `navigator.userAgentData` replaced only when it contradicts the UA | Sec-CH-UA-* JS-side fingerprinting; same generator as `emulate_device`'s HTTP client hints; Brave's native object is kept when no UA override is active |
-| `navigator.platform` replaced only when it contradicts the UA | A Mac / Android UA reporting `Win32`: a UA override set without CDP's `platform` (`emulate_device` sets it). Values are Chromium's reduced ones (`Win32`, `MacIntel`, `Linux x86_64`, `Linux armv81`, `iPhone` / `iPad`); a matching native value is kept. Not reachable in workers (see below) |
-| `toString()` defense on patched getters | `Object.getOwnPropertyDescriptor(navigator, 'webdriver').get.toString()` returns native-looking output |
-| AudioBuffer `getChannelData` / `copyFromChannel` stabilization | Audio-fingerprint hash detection on PerimeterX et al.; one seed per relay process, so every tab of the browser matches (< 1e-7), applied once per channel buffer, never cumulative or random per-call |
+Two kinds of tab `stealth_apply` does not reach: the one `lighthouse_audit` opens for itself, and one that a script in `execute` opens with `page.context().newPage()` (use `tabs_new`). `BROWSER_RELAY_STEALTH=true` covers those too.
 
-**Tier 2** (v0.3.5 — added 2026-05-10):
+### What it costs
 
-| Patch | What it defeats |
-|---|---|
-| **HTTP-side `Sec-CH-UA-*` headers via `userAgentMetadata`** | The Tier-1 JS-side `userAgentData` paired with HTTP-side `Sec-CH-UA-*` mismatch detection. `emulate_device` passes a synthesized `userAgentMetadata` (plus the matching `platform`) to CDP's `Network.setUserAgentOverride`. The brand list is Chromium's own: the GREASE brand, its version and the brand order are seeded by the major exactly as `components/embedder_support/user_agent_utils.cc` does (Chrome 131 → `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`), with `"Google Chrome"` for a Chrome UA (other Chromium browsers such as Edge / Opera get the unbranded Chromium list, never a wrong brand). A reduced UA (`Chrome/131.0.0.0`) gets a real stable build in `fullVersionList` / `uaFullVersion` / `Sec-CH-UA-Full-Version-List` (`131.0.6778.264`; table from chromiumdash, majors 100-157, later majors extrapolated). `fullVersion` and `formFactors` are always sent, since Chromium otherwise reports the host browser's own (Brave's `147.0.0.0`, `Desktop` on an Android UA). The override also reaches the tab's **cross-origin iframes and dedicated workers**: the page session auto-attaches to them (paused until overridden), since Chromium applies overrides per DevTools target. |
-| **`window.chrome` runtime expansion** | Probes for `chrome.loadTimes()` / `chrome.csi()` / `chrome.app` namespace. Real Chrome ships all three; Tier 1's bare `runtime: {}` was a tell. Now populates plausible-shape stubs. |
-| **Full permissions overrides** | Probes for `geolocation` / `clipboard-read` / `clipboard-write` / `camera` / `microphone` / `midi` / `push` / etc. Tier 1 only covered notifications; Tier 2 extends to the canonical 17 permission types with realistic states. |
-| **WebGL renderer + vendor override** | `getParameter(UNMASKED_VENDOR_WEBGL)` / `getParameter(UNMASKED_RENDERER_WEBGL)` returning Playwright signature strings. UA-aware GPU strings on both `WebGLRenderingContext` and `WebGL2RenderingContext`. |
+- **No console messages and no uncaught page errors** in a stealthed tab. Reading them is exactly what a page can notice. `o11y_get-console-messages` says so and tells how to get them back. Lighthouse's console-error audit finds nothing while `BROWSER_RELAY_STEALTH=true`.
+- **It is slower:** a click takes 0.2 to 1 second, a filled field up to about 2.5 seconds, a long scroll about 2 seconds. A long run of keys or moves in an `execute` script keeps that pace for 2.5 seconds and then goes on at full speed, so that it doesn't run into a time limit.
+- **`page.exposeFunction` and `page.routeWebSocket` in an `execute` script** work a few milliseconds after a new page's first scripts have run. Until then, a page that calls the function or opens a WebSocket gets an error.
 
-This covers trivial bot checks + the bottom ~85% of common fingerprint surface. **Verified by executing the injected script** in a fake-Chromium vm realm (`test/own-tools/stealth-apply.test.js`), client hints against real Chrome headers for several majors (`test/own-tools/client-hints.test.js`), CDP traffic incl. child targets (`test/own-tools/emulate-device.test.js`), and a live check in Brave 147 (2026-11-03: top page, cross-origin iframe, workers, HTTP headers).
+### How it works
+
+**Quiet tabs.** Playwright turns on Chrome's `Runtime` debugging domain in every page, frame and worker. From then on Brave serializes every console argument for it, and that runs the page's own code (a getter on an error's `stack`, `Error.prepareStackTrace`): a page that logs such an object sees that someone is listening. In a quiet tab the broker's CDP proxy keeps that command to itself, and tells Playwright what it needs to know (the ids of the page's script contexts) from commands a page can't feel. The names Playwright's scripts look up in the page are replaced with random ones, in every tab. Service workers belong to no tab and no tool reads their console, so they are always quiet.
+
+If a Brave update ever makes this impossible, nobody goes on without stealth by accident: every tool call on a tab of a session that has stealth on returns an error that says why, until the session calls `stealth_apply` with `off: true`. Sessions without stealth are not affected.
+
+**Human input.** Playwright's clicks are real input (`isTrusted` is `true`), but no hand moves like that: the pointer jumps to the middle of the button, holds it for less than a millisecond, and a field gets its whole text in one event. In a stealthed tab the pointer takes a curved path, the button and the keys are held for a moment, text of up to 80 characters is typed key by key with matching key codes (longer or multi-line text arrives in one go, like a paste), and `interaction_scroll` turns the mouse wheel.
+
+`test/stealth.test.js` compares a stealthed tab with an ordinary Brave that nothing is attached to, and fails when an update of Brave or Playwright makes a difference visible. GitHub runs it with the newest Brave every week (`.github/workflows/stealth.yml`).
+
+**Checked against public testers** (2026-12-31, Brave 157, a new profile, through the whole broker):
+
+| Tester | Without `stealth_apply` | With `stealth_apply` |
+|---|---|---|
+| [Are you a bot?](https://deviceandbrowserinfo.com/are_you_a_bot) | Bot (sees the debugger) | Human |
+| [The same, with a login form to fill in](https://deviceandbrowserinfo.com/are_you_a_bot_interactions) | Bot (sees the debugger; suspicious behaviour) | Doesn't see the debugger. Calls the way the form is filled in human in about half the runs (6 of 11), suspicious in the others |
+| [Rebrowser bot detector](https://bot-detector.rebrowser.net/) | Sees the debugger and Playwright's names | Finds one thing: the browser isn't Google Chrome |
+
+Those are tests of the browser. A real site also weighs the points below.
 
 ### What it does NOT cover
 
-The relay is honest about these limits — pretending otherwise misleads callers planning around what they think they have.
-
-| Limit | Why | Workaround |
+| Limit | Why | What helps |
 |---|---|---|
-| **TLS / HTTP/2 fingerprint (JA3 / JA4)** | Server-side detection runs before any JS executes. Playwright's chromium has a recognizable TLS handshake. | Route through a TLS-mimicking proxy (`BROWSER_RELAY_PROXY_URL` + a tool like `tlspoof` or a real-Brave-attach pattern). |
-| **`Function.prototype.toString` deep checks** | Sophisticated detectors examine the toString chain itself. Tier 1's getter-level toString defense doesn't reach this. | Tier 3 (deferred — see BACKLOG): rebrowser-patches at the chromium-binary level. |
-| **`event.isTrusted` detection (press-and-hold, CAPTCHAs)** | Synthetic events from CDP fundamentally have `isTrusted=false`. This is by browser design — there's no JS-level fix. | Don't try to auto-solve press-and-hold CAPTCHAs; route the user through them manually. |
-| **Behavioral fingerprinting** (mouse paths, typing rhythm, dwell time) | Uniform Bezier-zero clicks + uniform 0ms typing are non-human. | Tier 2.5 (deferred — see BACKLOG): `humanlike_click` + `humanlike_type` tools. Has an explicit ship gate (capture the detection signal first; design the humanizer to match the target's tolerance window). |
-| **Where `emulate_device`'s UA override can't reach** | (1) **Service and shared workers** keep the browser's real UA, brands and platform: they are shared by every tab of an origin (other sessions' tabs too), and a service worker's `navigator.userAgent` ignores CDP overrides anyway (live check), so they are excluded from the auto-attach. (2) **`navigator.platform` inside any worker** (dedicated too) is always the host OS: Blink's `WorkerNavigator` has no override hook (`navigator_base.cc`), and `stealth_apply` can't patch workers. (3) **Popups** the tab opens are new tabs: call `emulate_device` on them. (4) In Brave, **`navigator.brave`** still exists (`isBrave()` → true) under an emulated Chrome UA. (5) Brand lists are exact for **Google Chrome 110+**; Chrome ≤ 109 used an earlier GREASE scheme, and an **Edge / Opera** UA gets Chromium's unbranded list (no `"Microsoft Edge"` / `"Opera"` brand, whose own full versions aren't known here). | Fingerprinters that compare a worker's `navigator.platform` (or a service worker's UA) with the page's will see the host OS: emulate a UA of the host's own OS when that matters. |
+| **Your IP address and its history** | Data-center and overused addresses are flagged before a script runs. | A residential connection (`BROWSER_RELAY_PROXY_URL`). |
+| **An account or profile without a past** | A profile with no cookies and no history is a weak signal by itself. | The relay's Brave keeps its profile, so its past grows with use. The [cookie bridge](#cookie-bridge) brings your logins along. |
+| **What your AI does** | 200 pages in five minutes looks automated, however each click looks. | Ask for less at a time. |
+| **Tools that read the page** | Snapshots, `content_get-as-*`, `interaction_scroll` and scripts in `execute` run code in the page itself, as a browser extension can. A page that sets traps on built-in functions (`eval`, `Map`) sees that something ran. Loading a page without a snapshot, screenshots, clicking and typing run nothing there. | On such a site, read less: `includeSnapshot: false`, and a screenshot instead of a snapshot. |
+| **CAPTCHAs** | The relay does not solve them. | `browser_show` brings the window up so that you can. |
+| **That it is Brave** | `navigator.brave` exists, and Brave randomizes some values on purpose. | Nothing. Pretending to be Chrome would be a contradiction to find. |
+| **Drags, touch and `interaction_scroll` with a `selector`** | They are sent as Playwright sends them. | |
+| **Where in an element a click lands** | Always its middle, to the nearest pixel. | |
 
-### Hard targets
+**The TLS handshake needs no help.** Pages are loaded by Brave itself, so its TLS and HTTP/2 fingerprints are those of an ordinary Brave (JA4 compared on 2026-12-31: identical). A proxy that rewrites the handshake can only make it worse.
 
-For sites with sophisticated detection (Akamai, DataDome, advanced PerimeterX deployments), `stealth_apply` is **insufficient** — it's a starting point, not a finish line. Real wins for hard targets are:
+### `emulate_device`'s user agent
 
-- **Real-Brave-attach** (Tier 3, deferred — see BACKLOG): connect to a Brave instance the user is already running interactively, never spawn one. Eliminates the entire "Playwright launched it" fingerprint surface.
-- **Residential proxies** (Bright Data, IPRoyal): TLS handshake from a residential IP gets a much higher trust score than data-center IPs. Set `BROWSER_RELAY_PROXY_URL`.
-- **Warm session reuse** (`cookies_export` / `cookies_import` + the credential vault): a session with N days of authentic browsing history scores higher than a fresh login.
+`emulate_device` with a `userAgent` also sets the matching client hints (the HTTP `Sec-CH-UA-*` headers and `navigator.userAgentData`) and `navigator.platform`. The brand list is Chromium's own: the GREASE brand, its version and the brand order are seeded by the major exactly as `components/embedder_support/user_agent_utils.cc` does (Chrome 131 → `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`), with `"Google Chrome"` for a Chrome UA (other Chromium browsers such as Edge / Opera get the unbranded Chromium list, never a wrong brand). A reduced UA (`Chrome/131.0.0.0`) gets a real stable build in `fullVersionList` / `uaFullVersion` / `Sec-CH-UA-Full-Version-List` (`131.0.6778.264`; table from chromiumdash, majors 100-157, later majors extrapolated). `fullVersion` and `formFactors` are always sent, since Chromium otherwise reports the host browser's own (Brave's `147.0.0.0`, `Desktop` on an Android UA). The override also reaches the tab's **cross-origin iframes and dedicated workers**: the page session auto-attaches to them (paused until overridden), since Chromium applies overrides per DevTools target.
 
-For the full deferred-work catalog (Tiers 2/3 + anti-patterns NOT to implement), see [`BACKLOG.md`](./BACKLOG.md).
+**Where it can't reach:** (1) **Service and shared workers** keep the browser's real UA, brands and platform: they are shared by every tab of an origin (other sessions' tabs too), and a service worker's `navigator.userAgent` ignores CDP overrides anyway (live check), so they are excluded from the auto-attach. (2) **`navigator.platform` inside any worker** (dedicated too) is always the host OS: Blink's `WorkerNavigator` has no override hook (`navigator_base.cc`). (3) **Popups** the tab opens are new tabs: call `emulate_device` on them. (4) In Brave, **`navigator.brave`** still exists (`isBrave()` → true) under an emulated Chrome UA. (5) Brand lists are exact for **Google Chrome 110+**; Chrome ≤ 109 used an earlier GREASE scheme, and an **Edge / Opera** UA gets Chromium's unbranded list (no `"Microsoft Edge"` / `"Opera"` brand, whose own full versions aren't known here). Fingerprinters that compare a worker's `navigator.platform` (or a service worker's UA) with the page's will see the host OS: emulate a UA of the host's own OS when that matters.
+
+To look like nobody is automating the browser, don't emulate another one: leave the user agent alone.
+
+For what is left to do, see [`BACKLOG.md`](./BACKLOG.md#stealth).
 
 ---
 

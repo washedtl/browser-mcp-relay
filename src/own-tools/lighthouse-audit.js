@@ -122,7 +122,7 @@ module.exports = {
     required: ["url"],
   },
   needsPage: false,
-  handler: async (_args = {}, { cdpUrl }) => {
+  handler: async (_args = {}, { cdpUrl, stealth, connId }) => {
     // F0-9 reviewer V1 (2026-05-10): null-as-missing for defaulted params.
     const url = _args.url;
     const formFactor = (_args.formFactor == null) ? "desktop" : _args.formFactor;
@@ -134,6 +134,7 @@ module.exports = {
       };
     }
     if (!cdpUrl) return errorResult("lighthouse_audit unavailable: no browser CDP endpoint");
+    if (stealth) stealth.check(connId);
 
     // Fast-fail with an actionable error when the URL is malformed. Lighthouse
     // itself would eventually reject but with a less clear "Unable to connect"

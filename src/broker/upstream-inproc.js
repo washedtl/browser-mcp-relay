@@ -62,6 +62,7 @@ const { pathToFileURL } = require("node:url");
 const { applyLocalConfigToEnv } = require("../local-config.js");
 const { redactCdpUrl } = require("./cdp-proxy.js");
 const { bindSnapshotRefs, withSnapshotRefs } = require("./snapshot-refs.js");
+const { withWheelScroll } = require("./wheel-scroll.js");
 const { networkRecorder, networkMarker } = require("../network-recorder.js");
 
 // Forced in code so a user's env can't turn telemetry, the
@@ -375,10 +376,10 @@ let loaded = null; // { cdpUrl, promise }
 /**
  * Import upstream (once per process) bound to `cdpUrl`.
  *
- * @param {{cdpUrl: string, env?: object, nestedArgs?: Function}} opts  cdpUrl: the broker's CDP
+ * @param {{cdpUrl: string, env?: object, nestedArgs?: Function, wheelScrolls?: (page: object) => boolean}} opts  cdpUrl: the broker's CDP
  *   proxy URL (ws://…, a secret in its path), or http(s)://host:port; env: the local-config-merged
- *   env (the broker's), for BROWSER_RELAY_UPSTREAM_PATH; nestedArgs: see nestedTool (used by the
- *   first load only: upstream is imported once per process).
+ *   env (the broker's), for BROWSER_RELAY_UPSTREAM_PATH; nestedArgs: see nestedTool; wheelScrolls: the pages
+ *   interaction_scroll scrolls by wheel (both used by the first load only: upstream is imported once per process).
  *   Upstream itself reads its settings from process.env at import: the broker's brokerEnv() puts
  *   local-config.json's keys there before anything loads.
  * @returns {Promise<{version: string,
@@ -387,7 +388,7 @@ let loaded = null; // { cdpUrl, promise }
  *   execute: (ctx: object, tool: object, args: object) => Promise<object>,
  *   Execute: Function, ScenarioRun: Function}>}
  */
-function loadUpstream({ cdpUrl, env = applyLocalConfigToEnv(process.env), nestedArgs } = {}) {
+function loadUpstream({ cdpUrl, env = applyLocalConfigToEnv(process.env), nestedArgs, wheelScrolls = () => false } = {}) {
   if (typeof cdpUrl !== "string" || !/^(https?|wss?):\/\/[^/]+/.test(cdpUrl)) {
     return Promise.reject(new Error(`[broker] loadUpstream needs cdpUrl as http(s)://host:port or ws(s)://…, got ${JSON.stringify(typeof cdpUrl === "string" ? redactCdpUrl(cdpUrl) : cdpUrl)}`));
   }
@@ -397,7 +398,7 @@ function loadUpstream({ cdpUrl, env = applyLocalConfigToEnv(process.env), nested
     }
     return loaded.promise;
   }
-  const promise = doLoad(cdpUrl, env, nestedArgs);
+  const promise = doLoad(cdpUrl, env, nestedArgs, wheelScrolls);
   loaded = { cdpUrl, promise };
   // never cache a failed load: the next call retries from scratch
   promise.catch(() => { if (loaded && loaded.promise === promise) loaded = null; });
@@ -418,7 +419,7 @@ function applyBundleFixes(distDir) {
   }
 }
 
-async function doLoad(cdpUrl, env, nestedArgs) {
+async function doLoad(cdpUrl, env, nestedArgs, wheelScrolls) {
   const pkg = resolveUpstreamPackage(env);
   applyBundleFixes(pkg.distDir);
   const chunks = locateUpstreamChunks(pkg.distDir);
@@ -460,7 +461,8 @@ async function doLoad(cdpUrl, env, nestedArgs) {
     if (!isToolEnabled(t)) continue;
     const domain = t.name().split("_")[0]?.toLowerCase() ?? "";
     if (allowedDomains && !allowedDomains.has(domain)) continue;
-    const tool = SESSIONLESS_TOOLS.includes(t.name()) ? t : withSnapshotRefs(t);
+    let tool = SESSIONLESS_TOOLS.includes(t.name()) ? t : withSnapshotRefs(t);
+    if (t.name() === "interaction_scroll") tool = withWheelScroll(tool, wheelScrolls);
     registry.addTool(nestedTool(tool, cfg.normalizeToolName(t.name()), nestedArgs)); // what callTool runs
     upstreamTools.push(tool); // what a tools/call runs
   }

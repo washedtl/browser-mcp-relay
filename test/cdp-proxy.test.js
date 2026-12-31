@@ -309,7 +309,8 @@ test("two clients: separate browser sessions; one can't use the other's session 
   assert.deepStrictEqual((await a.send("Runtime.evaluate", { expression: "1" }, pageOfA)).result, { echo: "Runtime.evaluate", on: pageOfA });
   const before = fake.received.length;
   const stolen = await b.send("Runtime.evaluate", { expression: "document.cookie" }, pageOfA);
-  assert.deepStrictEqual(stolen, { id: stolen.id, error: { code: -32001, message: "Session with given id not found." }, sessionId: pageOfA });
+  // like Brave's own answer it names no session: Playwright throws on one about a frame that just went away
+  assert.deepStrictEqual(stolen, { id: stolen.id, error: { code: -32001, message: "Session with given id not found." } });
   assert.deepStrictEqual(await b.send("Runtime.evaluate", {}, ra.result.on).then((r) => r.error.code), -32001, "nor its browser session");
   assert.strictEqual(fake.received.length, before, "nothing was forwarded");
   await a.send("Fake.emit", { name: "Page.loadEventFired", on: pageOfA, n: 3 });
@@ -579,4 +580,157 @@ test("v0.4.1 sendMessageToTarget: refused for another client's session, a target
   for (let i = 0; i < 9; i++) deep = { id: 1, method: "Target.sendMessageToTarget", params: wrap("s" + i, deep) };
   assert.match((await a.send("Target.sendMessageToTarget", wrap(child, deep), page)).error.message, /nested more than 8 deep/);
   assert.deepStrictEqual(fake.sent("Target.sendMessageToTarget"), []);
+});
+
+// ─────────────── quiet tabs (quiet-runtime.js) through the proxy ───────────────
+
+/** A proxy whose client holds a page session (and knows its sessionId). */
+async function withPageSession(t, { fakeOpts = {}, ...opts } = {}) {
+  const answers = { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "T1" } } }), "Runtime.evaluate": () => ({ result: {} }), ...fakeOpts.answers };
+  const h = await served(t, { ...opts, fakeOpts: { ...fakeOpts, answers } });
+  const client = await cdpClient(h.wsUrl);
+  h.page = async (targetInfo) => {
+    const parent = await client.send("Fake.autoAttach", { targetInfo });
+    return parent.result.sessionId;
+  };
+  return { ...h, client };
+}
+
+test("quiet: Runtime.enable on a quiet tab is answered by the proxy; on any other tab it reaches Brave", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const [quiet, plain] = [await page({ targetId: "T1", type: "page" }), await page({ targetId: "T2", type: "page" })];
+  const [a, b] = await Promise.all([client.send("Runtime.enable", {}, quiet), client.send("Runtime.enable", {}, plain)]);
+  assert.deepStrictEqual(a.result, {});
+  assert.strictEqual(a.sessionId, quiet, "the answer carries the session it was asked on");
+  assert.strictEqual(b.result.echo, "Runtime.enable");
+  assert.deepStrictEqual(fake.sent("Runtime.enable").map((m) => m.sessionId), [plain]);
+});
+
+test("quiet: made-up context events reach the client, in Brave's order around Page.frameNavigated; replies to the proxy's own commands do not", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, {
+    fakeOpts: {
+      answers: {
+        "Page.createIsolatedWorld": () => ({ executionContextId: 21 }),
+        "Runtime.evaluate": () => ({ result: { objectId: "-5.20.1" } }),
+      },
+    },
+  });
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  await client.send("Page.addScriptToEvaluateOnNewDocument", { source: "", worldName: "util" }, s);
+  await client.send("Runtime.enable", {}, s);
+  const contexts = () => client.events.filter((e) => e.method === "Runtime.executionContextCreated").map((e) => e.params.context.id).sort();
+  assert.deepStrictEqual(contexts(), [20, 21]);
+  client.events.length = 0;
+  fake.send({ method: "Page.frameNavigated", params: { frame: { id: "T1" } }, sessionId: s });
+  await until(() => contexts().length === 2, 3000, "the new document's contexts");
+  assert.deepStrictEqual(client.events.slice(0, 2).map((e) => e.method), ["Runtime.executionContextsCleared", "Page.frameNavigated"]);
+  assert.ok(client.events.every((e) => e.id === undefined && e.sessionId === s), JSON.stringify(client.events));
+});
+
+test("quiet: script text is rewritten on its way to Brave, and a world the client makes is announced before the reply", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { fakeOpts: { answers: { "Page.createIsolatedWorld": () => ({ executionContextId: 9 }) } } });
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  await client.send("Runtime.enable", {}, s);
+  await client.send("Runtime.evaluate", { expression: "globalThis.__pwClock", contextId: 1 }, s);
+  assert.ok(!fake.sent("Runtime.evaluate").some((m) => m.params.expression.includes("__pw")));
+  const reply = await client.send("Page.createIsolatedWorld", { frameId: "T1", worldName: "mine" }, s);
+  assert.strictEqual(reply.result.executionContextId, 9);
+  assert.ok(client.events.some((e) => e.method === "Runtime.executionContextCreated" && e.params.context.name === "mine"));
+});
+
+test("quiet: new CdpProxy({ quiet: true }) makes every tab quiet from its first command", async (t) => {
+  const { fake, client, page } = await withPageSession(t, { quiet: true });
+  await client.send("Runtime.enable", {}, await page({ targetId: "T1", type: "page" }));
+  assert.deepStrictEqual(fake.sent("Runtime.enable"), []);
+});
+
+test("quiet: a page that answers only after minutes (a dialog held open while it loads) still gets its contexts", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { fakeOpts: { silent: ["Runtime.evaluate"] } });
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const enabled = client.send("Runtime.enable", {}, s);
+  while (!fake.sent("Runtime.evaluate").length) await new Promise(setImmediate);
+  t.mock.timers.tick(10 * 60_000);
+  t.mock.timers.reset();
+  fake.send({ id: fake.sent("Runtime.evaluate")[0].id, result: { result: { objectId: "-5.20.1" } }, sessionId: s });
+  assert.deepStrictEqual((await enabled).result, {});
+  assert.deepStrictEqual(client.events.filter((e) => e.method === "Runtime.executionContextCreated").map((e) => e.params.context.id), [20]);
+});
+
+test("quiet: a tab that closes before it answers leaves nothing waiting", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { quiet: true, fakeOpts: { silent: ["Runtime.evaluate"] } });
+  const s = await page({ targetId: "T1", type: "page" });
+  let ended = false;
+  proxy.quiet._call("Runtime.evaluate", { expression: "this" }, s).then((r) => { ended = r; });
+  await until(() => fake.sent("Runtime.evaluate").length, 3000, "the command");
+  await client.send("Target.detachFromTarget", { sessionId: s });
+  await until(() => ended === null, 3000, "the call to end");
+});
+
+test("quiet: a relaunched Brave starts clean; a detached session is forgotten", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  assert.strictEqual(proxy.quiet.isQuiet(s), true);
+  await client.send("Target.detachFromTarget", { sessionId: s });
+  await until(() => !proxy.quiet.isQuiet(s), 3000, "the detached session to be forgotten");
+  const s2 = await page({ targetId: "T1", type: "page" });
+  proxy.quiet.set("T1", true);
+  assert.strictEqual(proxy.quiet.isQuiet(s2), true);
+  fake.crash();
+  await client.closedP;
+  assert.strictEqual(proxy.quiet.isQuiet(s2), false);
+});
+
+test("a frame's session that goes away takes its workers' sessions along: Brave doesn't announce those", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t, { quiet: true });
+  const frame = await page({ targetId: "F", type: "iframe" });
+  const worker = (await client.send("Fake.autoAttach", { targetInfo: { targetId: "W", type: "worker" } }, frame)).result.sessionId;
+  assert.strictEqual(proxy.quiet.isQuiet(worker), true);
+  await client.send("Target.detachFromTarget", { sessionId: frame });
+  await until(() => !proxy.quiet.isQuiet(worker), 3000, "the worker's session to be forgotten");
+  assert.match((await client.send("Runtime.evaluate", { expression: "1" }, worker)).error.message, /not found/);
+  assert.ok(fake.sent("Runtime.evaluate").every((m) => m.sessionId !== worker || m.params.expression !== "1"));
+});
+
+test("quiet: a client that leaves takes its sessions with it", async (t) => {
+  const { proxy, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  client.ws.close();
+  await until(() => !proxy.quiet.isQuiet(s), 3000, "the client's sessions to be forgotten");
+});
+
+test("quiet: a click on a quiet tab reaches Brave as a path and a held button; on any other tab as it was sent", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const [quiet, plain] = [await page({ targetId: "T1", type: "page" }), await page({ targetId: "T2", type: "page" })];
+  const click = (s) => Promise.all(["mouseMoved", "mousePressed", "mouseReleased"].map((type) => (
+    client.send("Input.dispatchMouseEvent", { type, x: 300, y: 200, buttons: type === "mousePressed" ? 1 : 0 }, s))));
+  const replies = await Promise.all([click(quiet), click(plain)]);
+  assert.ok(replies.flat().every((r) => r.result), "every command is answered, once");
+  const sent = (s) => fake.sent("Input.dispatchMouseEvent").filter((m) => m.sessionId === s).map((m) => m.params.type);
+  assert.deepStrictEqual(sent(plain), ["mouseMoved", "mousePressed", "mouseReleased"]);
+  assert.ok(sent(quiet).length > 5, String(sent(quiet)));
+  assert.deepStrictEqual(sent(quiet).slice(-3), ["mouseMoved", "mousePressed", "mouseReleased"]);
+});
+
+test("quiet: filled text is typed and answered once; a session that leaves mid-click gets nothing more", async (t) => {
+  const { proxy, fake, client, page } = await withPageSession(t);
+  proxy.quiet.set("T1", true);
+  const s = await page({ targetId: "T1", type: "page" });
+  assert.deepStrictEqual((await client.send("Input.insertText", { text: "ab" }, s)).result, {});
+  assert.deepStrictEqual(fake.sent("Input.dispatchKeyEvent").map((m) => m.params.key), ["a", "a", "b", "b"]);
+  assert.strictEqual(fake.sent("Input.insertText").length, 0);
+  client.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, buttons: 1 }, s);
+  client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, buttons: 0 }, s);
+  client.ws.close();
+  await until(() => !proxy.quiet.isQuiet(s), 3000, "the client to be gone");
+  const n = fake.sent("Input.dispatchMouseEvent").length;
+  await sleep(300);
+  assert.strictEqual(fake.sent("Input.dispatchMouseEvent").length, n);
 });

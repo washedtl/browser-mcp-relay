@@ -17,7 +17,9 @@ const { spawn, execFileSync } = require("node:child_process");
 const { removeDir } = require("./remove-dir.js");
 const { buildBraveArgs } = require("../../src/broker/brave-supervisor.js");
 
-const BRAVE_PATH = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe";
+// installed for the whole computer, or for this user only
+const BRAVE_PATHS = ["C:\\Program Files", process.env.LOCALAPPDATA || ""].map((dir) => path.join(dir, "BraveSoftware\\Brave-Browser\\Application\\brave.exe"));
+const BRAVE_PATH = BRAVE_PATHS.find((p) => fs.existsSync(p)) || BRAVE_PATHS[0];
 const PROFILES_ROOT = path.resolve(__dirname, "..", "..", ".tmp-profiles");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

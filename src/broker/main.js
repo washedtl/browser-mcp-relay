@@ -356,6 +356,12 @@ function dropRefs(o) {
   if (o && typeof o === "object" && typeof o.output === "string" && o.refs && typeof o.refs === "object") delete o.refs;
 }
 
+const NO_CONSOLE_NOTICE =
+  "[browser-mcp-relay] Stealth is on in this tab: its console messages and page errors are not collected, because a page can notice that. " +
+  "To read them, call stealth_apply with off: true, then reload the page.";
+
+const stealthByDefault = (env) => env.BROWSER_RELAY_STEALTH === "true";
+
 function withNotice(result, notice) {
   if (!notice) return result;
   return { ...result, content: [{ type: "text", text: notice }, ...((result && result.content) || [])] };
@@ -443,7 +449,7 @@ async function startBroker({ pipe, profileDir, env = process.env, log: rawLog = 
   // Bound before the claim: from the claim to server.on("connection")
   // nothing may await, or an early connection can be accepted unheard.
   // An OS-assigned port is fine: the broker holds it for its whole life.
-  const cdpProxy = new CdpProxy({ log });
+  const cdpProxy = new CdpProxy({ log, quiet: stealthByDefault(env) });
   await cdpProxy.listen();
   const server = await claimPipe(pipe);
   if (!server) {
@@ -476,6 +482,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
   const { normalizeObjectSchema, safeParseAsync, getParseErrorMessage } = require("@modelcontextprotocol/sdk/server/zod-compat.js");
   const { RelayServer } = require("../relay-server.js");
   const { SessionRegistry, MAIN_TAB } = require("./sessions.js");
+  const { Stealth } = require("./stealth.js");
   const PKG = require("../../package.json");
 
   const { redact } = require("./cdp-proxy.js");
@@ -499,6 +506,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
   let windowPages = null;
   const getWindowPages = () => windowPages || (windowPages = d.windowPages());
   let uninstallWindows = null;
+  const stealth = new Stealth({ quiet: cdpProxy.quiet, targetIdOf: (page) => getWindowPages().targetIdOf(page), defaultOn: stealthByDefault(env) });
 
   // Upstream in-process, once, bound to our fixed CDP URL. Needs no Brave:
   // upstream only connects inside a session context.
@@ -516,7 +524,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
         const t0 = Date.now();
         let up;
         try {
-          up = await upstreamModule.loadUpstream({ cdpUrl, env, nestedArgs });
+          up = await upstreamModule.loadUpstream({ cdpUrl, env, nestedArgs, wheelScrolls: (page) => stealth.covers(page) });
         } finally {
           // Upstream read it at import (into a constant): no child process
           // or env dump of this one should see the secret.
@@ -552,6 +560,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       checkAlive: () => supervisor.checkAlive(),
     },
     log,
+    preparePage: (connId, page) => stealth.apply(connId, page),
   });
 
   // W1B's catalog, shared by every connection; a failed load is retried.
@@ -686,7 +695,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       if (!knownTab(connId, tabKey)) return errorResult(`Error: ${unknownTabMessage(tabKey)}`);
       const ctx = await registry.getCtx(connId, tabKey);
       checkProxyCredentials();
-      const notice = registry.takeResetNotice(connId, tabKey);
+      const notice = registry.takeResetNotice(connId, tabKey) || (name === "o11y_get-console-messages" && stealth.covers(ctx.page) ? NO_CONSOLE_NOTICE : null);
       if (NEEDS_RENDERING_RE.test(name)) await restoreWindow(ctx.page);
       const callArgs = brokerCallArgs(name, args, parsed.data, `${connId}-${tabKey}-${++outputSeq}`);
       return withNotice(await runUpstream(up, ctx, entry, callArgs), notice);
@@ -697,8 +706,8 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
 
   /**
    * An own-tool, run with the ctx W2D's toolContext builds:
-   *   routed           → { page, context, sessionKey, registry, connId, cdpUrl, relay } for args.tabId's tab
-   *   needsPage:false  → { context (shared; lazy, see lazySharedContext), registry, connId, cdpUrl, relay }
+   *   routed           → { page, context, sessionKey, registry, connId, cdpUrl, relay, stealth } for args.tabId's tab
+   *   needsPage:false  → { context (shared; lazy, see lazySharedContext), registry, connId, cdpUrl, relay, stealth }
    *   needsBrave:false → never launches Brave: that ctx while Brave runs, else just { relay }
    * relay is the connection's RelayServer (per-session toolsets, elicitation,
    * list_changed). Whatever RelayServer passes as the second argument is
@@ -711,14 +720,14 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
     async function run(args) {
       if (tool.needsBrave === false) {
         if (!supervisor.isUp()) return tool.handler(args, { relay });
-        return tool.handler(args, await toolContext(registry, connId, tool, args, { context: null, cdpUrl, relay, bridgeManagedMatcher }));
+        return tool.handler(args, await toolContext(registry, connId, tool, args, { context: null, cdpUrl, relay, bridgeManagedMatcher, stealth }));
       }
       if (!routed) {
         await ensureBrave(); // e.g. lighthouse_audit drives Brave over cdpUrl
         checkProxyCredentials();
-        return tool.handler(args, await toolContext(registry, connId, tool, args, { context: lazySharedContext(connId), cdpUrl, relay, bridgeManagedMatcher }));
+        return tool.handler(args, await toolContext(registry, connId, tool, args, { context: lazySharedContext(connId), cdpUrl, relay, bridgeManagedMatcher, stealth }));
       }
-      const ctx = await toolContext(registry, connId, tool, args, { context: null, cdpUrl, relay, bridgeManagedMatcher });
+      const ctx = await toolContext(registry, connId, tool, args, { context: null, cdpUrl, relay, bridgeManagedMatcher, stealth });
       checkProxyCredentials();
       const tabKey = tabKeyOf(args.tabId); // toolContext validated it
       const notice = registry.takeResetNotice(connId, tabKey);
@@ -807,6 +816,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       policy.connectionClosed();
       log(`conn ${connId} closed (${sockets.size} left)`);
       if (mcp) mcp.close().catch(() => {});
+      stealth.forget(connId);
       registry.closeConn(connId).catch((e) => log(`conn ${connId}: closing tabs failed: ${e.message}`));
     };
     sock.on("close", onClose);

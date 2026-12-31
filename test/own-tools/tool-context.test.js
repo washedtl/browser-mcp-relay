@@ -49,9 +49,10 @@ test("page-less tools (needsPage:false / needsBrave:false) get no page, open no 
   for (const tool of [{ needsPage: false }, { needsBrave: false }]) {
     const registry = fakeRegistry();
     const ctx = await toolContext(registry, "c1", tool, { tabId: "t9" }, EXTRAS);
-    assert.deepStrictEqual(Object.keys(ctx).sort(), ["bridgeManagedMatcher", "cdpUrl", "connId", "context", "registry", "relay"]);
+    assert.deepStrictEqual(Object.keys(ctx).sort(), ["bridgeManagedMatcher", "cdpUrl", "connId", "context", "registry", "relay", "stealth"]);
     assert.strictEqual(ctx.context, "the-context");
     assert.strictEqual(ctx.bridgeManagedMatcher, null, "no cookie bridge (legacy mode): null");
+    assert.strictEqual(ctx.stealth, null, "legacy mode: null");
     assert.deepStrictEqual(await keys(registry), []);
   }
 });
@@ -68,4 +69,10 @@ test("W2F: the broker's bridgeManagedMatcher reaches page-less and routed tools 
   assert.strictEqual(pageless.bridgeManagedMatcher, bridgeManagedMatcher);
   const routed = await toolContext(fakeRegistry(), "c1", {}, {}, { ...EXTRAS, bridgeManagedMatcher });
   assert.strictEqual(routed.bridgeManagedMatcher, bridgeManagedMatcher);
+});
+
+test("the broker's stealth reaches a page-less tool as it is (stealth_apply)", async () => {
+  const stealth = {};
+  const ctx = await toolContext(fakeRegistry(), "c1", { needsPage: false }, {}, { ...EXTRAS, stealth });
+  assert.strictEqual(ctx.stealth, stealth);
 });

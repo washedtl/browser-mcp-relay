@@ -224,6 +224,12 @@ test("W2E: README + REFERENCE state the default mode the code uses, and the lega
   assert.ok("BROWSER_RELAY_MODE" in example && "_BROWSER_RELAY_MODE_doc" in example);
 });
 
+test("BROWSER_RELAY_STEALTH is documented where people look for settings", () => {
+  const example = JSON.parse(fs.readFileSync(path.join(REPO, "local-config.example.json"), "utf8"));
+  assert.ok("BROWSER_RELAY_STEALTH" in example && "_BROWSER_RELAY_STEALTH_doc" in example);
+  assert.ok(REFERENCE.includes("| `BROWSER_RELAY_STEALTH` |"));
+});
+
 test("W2E: the broker npm scripts the docs name exist", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8"));
   for (const script of ["broker:status", "broker:stop", "migrate-profile"]) {

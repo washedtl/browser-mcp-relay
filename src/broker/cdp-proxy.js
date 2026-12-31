@@ -43,12 +43,19 @@
 //                     browser session.
 //   ownership         a session belongs to the client whose Target.attachTo*
 //                     reply or Target.attachedToTarget event announced it.
+//
+// A quiet tab (stealth_apply): what a client sends it and hears from it also
+// passes through quiet-runtime.js, which keeps its Runtime domain closed, and
+// its Input.* commands through human-input.js, which sends them at a person's
+// pace.
 
 "use strict";
 
 const { EventEmitter } = require("node:events");
 const crypto = require("node:crypto");
 const http = require("node:http");
+const { QuietRuntime } = require("./quiet-runtime.js");
+const { HumanInput } = require("./human-input.js");
 
 const REDACTED = "<redacted>";
 
@@ -75,6 +82,12 @@ const LOGGED_REFUSALS = 20;
 const REFUSAL_WINDOW_MS = 10 * 60_000;
 // Playwright's connectOverCDP waits 30 s by default; the attach is part of that.
 const ATTACH_TIMEOUT_MS = 30_000;
+// A quiet tab's contexts are asked for with commands that wait for the page's
+// main thread. A page holds that for as long as a dialog is open, and a tab
+// whose contexts nobody announced hangs, so the wait is a day: in effect
+// until the page answers, or its tab or Brave goes away.
+const QUIET_CALL_TIMEOUT_MS = 24 * 3600_000;
+const INPUT_CALL_TIMEOUT_MS = 30_000;
 
 // Secrets of every proxy this process has listened with. Kept for the
 // process's life: an error printed after a proxy closed is still redacted.
@@ -155,7 +168,7 @@ class PipeConnection extends EventEmitter {
   call(method, params, { timeoutMs = 5000, sessionId, onLate } = {}) {
     return new Promise((resolve) => {
       const id = this.allocId();
-      const entry = { resolve, onLate, late: false };
+      const entry = { resolve, onLate, late: false, sessionId };
       entry.timer = setTimeout(() => {
         if (onLate) entry.late = true; else this._calls.delete(id);
         resolve(null);
@@ -168,6 +181,16 @@ class PipeConnection extends EventEmitter {
         resolve(null);
       }
     });
+  }
+
+  /** The session is gone: Brave won't answer what was asked on it. */
+  endCalls(sessionId) {
+    for (const [id, c] of this._calls) {
+      if (c.sessionId !== sessionId) continue;
+      clearTimeout(c.timer);
+      this._calls.delete(id);
+      c.resolve(null);
+    }
   }
 
   /** End our side (Brave sees EOF); fires 'close'. */
@@ -223,8 +246,9 @@ class CdpProxy {
    * @param {number} [opts.maxPayload] — largest client message (test seam)
    * @param {number} [opts.attachTimeoutMs] — test seam
    * @param {number} [opts.refusalWindowMs] — test seam
+   * @param {boolean} [opts.quiet] — every tab is quiet unless quiet.set() turns it off
    */
-  constructor({ log = () => {}, maxPayload = MAX_CLIENT_MESSAGE_BYTES, attachTimeoutMs = ATTACH_TIMEOUT_MS, refusalWindowMs = REFUSAL_WINDOW_MS } = {}) {
+  constructor({ log = () => {}, quiet = false, maxPayload = MAX_CLIENT_MESSAGE_BYTES, attachTimeoutMs = ATTACH_TIMEOUT_MS, refusalWindowMs = REFUSAL_WINDOW_MS } = {}) {
     this._log = log;
     this._maxPayload = maxPayload;
     this._attachTimeoutMs = attachTimeoutMs;
@@ -240,6 +264,16 @@ class CdpProxy {
     this.secret = crypto.randomBytes(32).toString("hex"); // 256 bits
     this.port = null;
     this.wsUrl = null;
+    // a command of our own on a client's session, while the session is there
+    const callFor = (timeoutMs) => async (method, params, sessionId) => (this._owner.has(sessionId) ? this._pipe.call(method, params, { sessionId, timeoutMs }) : null);
+    /** Which tabs are quiet: quiet.set(targetId, on). */
+    this.quiet = new QuietRuntime({
+      defaultOn: quiet,
+      log: (m) => this._log(`cdp proxy: ${m}`),
+      call: callFor(QUIET_CALL_TIMEOUT_MS),
+      emit: (sessionId, method, params) => this._toOwner({ method, params, sessionId }),
+    });
+    this._human = new HumanInput({ call: callFor(INPUT_CALL_TIMEOUT_MS) });
   }
 
   /** @returns {Promise<{wsUrl: string, port: number}>} */
@@ -376,6 +410,9 @@ class CdpProxy {
   }
 
   _disown(sessionId) {
+    for (const child of this.quiet.detached(sessionId)) this._disown(child);
+    this._human.forget(sessionId);
+    if (this._pipe) this._pipe.endCalls(sessionId);
     const c = this._owner.get(sessionId);
     if (c) c.sessions.delete(sessionId);
     this._owner.delete(sessionId);
@@ -410,13 +447,29 @@ class CdpProxy {
     let target = client.browserSession;
     if (msg.sessionId !== undefined) {
       if (this._owner.get(msg.sessionId) !== client) {
-        this._toClient(client, { id: msg.id, error: { code: -32001, message: "Session with given id not found." }, sessionId: msg.sessionId });
+        // without the sessionId, as Brave answers: Playwright throws on an
+        // error for a frame's session that went away while it was asking
+        this._toClient(client, { id: msg.id, error: { code: -32001, message: "Session with given id not found." } });
         return;
       }
       target = msg.sessionId;
     }
+    const { msg: toBrave, answer } = this.quiet.command(msg);
+    const reply = (result) => this._toClient(client, { id: msg.id, result, sessionId: msg.sessionId });
+    if (!toBrave) Promise.resolve(answer).then(reply);
+    else if (msg.method.startsWith("Input.") && this.quiet.isQuiet(msg.sessionId)) {
+      this._human.handle(toBrave, {
+        forward: (m) => { if (this._owner.get(msg.sessionId) === client) this._forward(client, m, target); },
+        answer: reply,
+      });
+    } else this._forward(client, toBrave, target);
+  }
+
+  _forward(client, msg, target) {
     const id = this._pipe.allocId();
-    this._pending.set(id, { client, origId: msg.id, method: msg.method, routed: msg.sessionId });
+    // params are kept only for the reply quiet-runtime.js reads (others can be huge)
+    const params = msg.method === "Page.createIsolatedWorld" ? msg.params : undefined;
+    this._pending.set(id, { client, origId: msg.id, method: msg.method, params, routed: msg.sessionId });
     this._pipe.send({ ...msg, id, sessionId: target });
   }
 
@@ -429,7 +482,10 @@ class CdpProxy {
       if (sid && !p.client.closed && (p.method === "Target.attachToTarget" || p.method === "Target.attachToBrowserTarget")) this._own(sid, p.client);
       const reply = { id: p.origId };
       if (msg.error) reply.error = msg.error; else reply.result = msg.result;
-      if (p.routed !== undefined) reply.sessionId = p.routed;
+      if (p.routed !== undefined) {
+        reply.sessionId = p.routed;
+        this.quiet.reply({ method: p.method, params: p.params, sessionId: p.routed }, reply);
+      }
       this._toClient(p.client, reply);
       return;
     }
@@ -444,11 +500,21 @@ class CdpProxy {
     }
     const client = this._owner.get(msg.sessionId);
     if (!client) return; // a session whose client already left
-    if (msg.method === "Target.attachedToTarget" && msg.params && msg.params.sessionId) this._own(msg.params.sessionId, client);
+    if (msg.method === "Target.attachedToTarget" && msg.params && msg.params.sessionId) {
+      this._own(msg.params.sessionId, client);
+      this.quiet.attached(msg.params.sessionId, msg.params.targetInfo, msg.sessionId);
+    }
+    if (this.quiet.event(msg)) this._toOwner(msg);
+    if (msg.method === "Target.detachedFromTarget" && msg.params && msg.params.sessionId) this._disown(msg.params.sessionId);
+  }
+
+  /** An event on a client's session (without its id when it is the client's browser session). */
+  _toOwner(msg) {
+    const client = this._owner.get(msg.sessionId);
+    if (!client) return;
     const out = { ...msg };
     if (msg.sessionId === client.browserSession) delete out.sessionId;
     this._toClient(client, out);
-    if (msg.method === "Target.detachedFromTarget" && msg.params && msg.params.sessionId) this._disown(msg.params.sessionId);
   }
 
   _toClient(client, msg) {
@@ -466,8 +532,7 @@ class CdpProxy {
     if (client.closed) return;
     client.closed = true;
     this._clients.delete(client);
-    for (const s of client.sessions) this._owner.delete(s);
-    client.sessions.clear();
+    for (const s of [...client.sessions]) this._disown(s);
     for (const [id, p] of this._pending) if (p.client === client) this._pending.delete(id);
     // Detaching its browser session takes the client's child sessions with it.
     if (client.browserSession && !detached && this._pipe && !this._pipe.closed) {
@@ -477,6 +542,8 @@ class CdpProxy {
 
   _onPipeClose() {
     this._pending.clear();
+    for (const s of this._owner.keys()) this._human.forget(s);
+    this.quiet.reset();
     // Every session died with this Brave: forget them now (synchronously), so
     // a relaunched Brave behind the same URL never sees the old ids.
     for (const c of [...this._clients]) {

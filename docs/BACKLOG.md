@@ -6,9 +6,7 @@ This file is the canonical source for "what's known but not yet shipped." Items 
 
 ## Contents
 
-- [Stealth — Tier 2 (opinionated)](#stealth--tier-2-opinionated)
-- [Stealth — Tier 3 (architectural)](#stealth--tier-3-architectural)
-- [Stealth — Tier 4 (anti-patterns)](#stealth--tier-4-anti-patterns)
+- [Stealth](#stealth)
 - [Tooling / DX](#tooling--dx)
 - [Documentation](#documentation)
 - [Distribution](#distribution)
@@ -45,99 +43,28 @@ Each has a contract test (`test/upstream-contract.test.js`; the `ok` filter's is
 
 Broker mode is not affected. The README names both under Features.
 
-## Stealth — Tier 2 (SHIPPED in v0.3.5 — 2026-05-10)
+## Stealth
 
-The four stealth-fingerprint patches in Tier 2 shipped together. The fifth Tier 2 item (humanlike interaction tools) was different scope and ship-gated separately as Tier 2.5 below.
+What stealth does and doesn't cover: [Stealth model](REFERENCE.md#stealth-model).
 
-| Patch | Ship | Status |
-|---|---|---|
-| HTTP-side `Sec-CH-UA-*` via `userAgentMetadata` (T2-A) | v0.3.5 | ✅ shipped |
-| Chrome runtime expansion — `loadTimes` / `csi` / `app` (T2-B) | v0.3.5 | ✅ shipped |
-| Full permissions overrides — 17 permission types (T2-C) | v0.3.5 | ✅ shipped |
-| WebGL renderer + vendor override — UA-aware (T2-D) | v0.3.5 | ✅ shipped |
+### Open
 
-See `src/own-tools/stealth-apply.js` + `src/own-tools/emulate-device.js` (T2-A's `synthesizeUserAgentMetadata`) for the implementations.
+- **Drags, touch and `interaction_scroll` with a `selector`** reach the page as Playwright sends them. Each needs its own idea of what a hand does.
+- **A script's exposed functions and mocked WebSockets come a moment too late in a quiet tab**: Brave puts their binding into a new document only with its `Runtime` domain on, so the relay adds it after the page's first scripts. An init script that queues early calls until the binding is there would close the gap.
+- **Legacy mode has no quiet tabs.** Playwright talks to Brave's debugging port directly there. It would need the broker's CDP proxy in between.
+- **Snapshots and the other reading tools run in the page's own script world**, where a page can trap built-in functions. An isolated world (Playwright has one per frame) shows a page nothing; upstream's tools would have to use it.
+- **How a form is filled in still looks suspicious to [one public test](https://deviceandbrowserinfo.com/are_you_a_bot_interactions)** in about half the runs, with the same steps each time. It doesn't say what it dislikes. Clicking each field before typing made no difference (human in 2 of 6 runs), and the length and speed of the pointer's path don't explain it either.
+- **Clicks land in the middle of an element.** Playwright picks the point and checks that nothing covers it, so another point has to be checked too.
 
-## Stealth — Tier 2.5 (deferred with explicit ship gate)
-
-### `humanlike_click` + `humanlike_type` tools
-
-**What:** New first-party tools with humanlike interaction timing — Bezier-curve mouse paths with realistic dwell, gaussian-distributed keystroke delays, occasional typo + correction patterns.
-
-**Why deferred:** "How human is human enough" is itself an arms race. Worth a focused session against a specific site that's flagging current `interaction_click` / `interaction_fill`. Without that signal, we'd be optimizing against an imagined adversary, AND uniform-Bezier-curve clicks are themselves detectable — the patch only works if it matches the target's specific tolerance window.
-
-**Ship gate (must be met before implementation):**
-1. A specific target site is flagging the relay via behavioral analysis (verifiable: scrape with `interaction_click` → site flags us → capture detection JS via `capture_xhr` → identify the timing-side check).
-2. Capture the target's tolerance window — what kinds of timing distributions does IT consider human? (Some sites accept anything > 50 ms between keystrokes; others require gaussian distributions; PerimeterX deployments measure full-trajectory entropy.)
-3. Design the humanizer to match THAT target's tolerance, not "humanlike in general."
-
-**Effort:** ~200 LOC + a configurable tolerance profile system. Probably 1 focused session.
-
-**Bypass:** If you just need a specific site to work and you've identified the friction, you can manually call `interaction_click` with a custom delay loop in JS via `execute` — that's already possible without new tools.
-
----
-
-## Stealth — Tier 3 (architectural)
-
-Big lifts. Different scope from JS patches.
-
-### Real-Brave-attach mode (CloakBrowser pattern)
-
-**What:** A new mode where the relay does NOT launch its own Brave via `launchPersistentContext`. Instead it connects via `chromium.connectOverCDP` to a Brave the user is already running interactively. Eliminates the entire "Playwright launched it" fingerprint surface.
-
-**Why this is the real win:** No JS-side patches can defeat detection of CDP-injected runtime artifacts. Detached-CDP-attach (where Brave was started by the user with `--remote-debugging-port=N` themselves) avoids those artifacts entirely.
-
-**Why deferred:** Big architectural pivot. Requires:
-- New mode in `index.js` that skips `launchBrave` and just connects via CDP
-- User must launch Brave themselves with the right flags + a fresh user-data-dir (or accept profile-lock contention with their main browsing session)
-- New documentation explaining the trade-off (no auto-launch convenience, no auto-cleanup on shutdown)
-- The attach pattern itself is proven: CloakBrowser-style tools attach to a manually launched Brave with an authed session
-
-**Ship gate:** A specific use case where Tier 1+2 stealth is provably insufficient AND attached-mode provides relief. Walmart B2C-authed scraping is the canonical example.
-
-**Effort:** ~200 LOC + new docs. Probably 1 focused session.
-
-### `rebrowser-patches` integration
-
-**What:** Patch the chromium binary at startup to remove the most-detectable runtime artifacts that JS-side patches CAN'T reach (CDP runtime symbols on `window`, the iframe `contentWindow` Proxy trap that exposes attached debuggers).
-
-**Why deferred:** Wrong audience. browser-mcp-relay is for friends running on their own Brave install — we can't ship a patched chromium. Doing so would also fork the upstream, breaking the "no fork" architectural property the README highlights.
-
-**Ship gate:** Probably never for this project. If a friend genuinely needs binary-patched chromium, they're outside the scope where browser-mcp-relay is the right tool. Point them at `rebrowser-patches` directly.
-
----
-
-## Stealth — Tier 4 (anti-patterns)
+### Don't
 
 These are tempting but counterproductive. Documented here so we don't accidentally implement them later.
 
-### `puppeteer-extra-stealth` integration
-
-**Don't.** The library packs 25+ evasions, but:
-
-- Most overlap with Brave Shields' built-in anti-fingerprinting → creates **new** inconsistencies (patches fighting patches)
-- The "puppeteer-stealth fingerprint" itself is signature-detected by sophisticated vendors now (the stealth library has its own tells in how it mutates objects)
-- Adds a heavy dep with regular churn
-
-If we want broader coverage, copy specific evasions selectively into our stealth-apply.js, vetted against Brave's behavior.
-
-### Canvas randomization
-
-**Don't.** Brave Shields already randomizes canvas output per-session. Adding our own randomization on top creates fingerprint inconsistencies that score WORSE than either alone.
-
-### Battery API spoofing
-
-**Don't.** The Battery API is deprecated in Chromium and isn't actually used by major anti-bot vendors anymore (they moved to it being a low-weight signal years ago). Ship effort would catch a ~5% case at best.
-
-### Font enumeration spoofing
-
-**Don't.** High effort, marginal gain. Real fingerprint diversity comes from the OS-installed fonts; spoofing them creates a "perfectly-uniform fingerprint" tell.
-
-### `event.isTrusted` faking
-
-**Impossible.** Synthetic events from CDP fundamentally have `isTrusted=false`. Any patch that tries to fake this gets caught the moment it's proxy-detected. **Press-and-hold CAPTCHAs and similar will detect us regardless** — this is by browser design. The only solution is real hardware events (out of scope) or routing the user through them manually.
-
-Per the LightningATC dossier (`recon_lightningatc_session_2026_05_10_pickup.md`): *"never auto-solve captchas/press-and-hold (`event.isTrusted=false` = instant flag)."* This is a known wall.
+- **Fake values** (plugins, languages, permissions, WebGL, audio; `puppeteer-extra-stealth` and the like). Removed in v0.7.0: the browser is real, and a patched value contradicts the ones that aren't patched, in workers for example.
+- **Randomized canvas, audio or fonts.** Brave does its own per site and session. A second layer on top is a combination no other browser has.
+- **A short `Runtime.enable` and `disable`** instead of never enabling it. A page that logs an error in a loop catches the gap (measured on Brave 157).
+- **A TLS-mimicking proxy.** The handshake already is Brave's own.
+- **Solving CAPTCHAs.** `browser_show` hands the window to the user.
 
 ---
 
@@ -246,6 +173,6 @@ Specific signal to watch for:
 - **Inspector traffic logs** — which tools are actually called? If 50 of them have zero invocations after 2 weeks, the right move is deprecation, not more polish.
 - **Issue reports** — what breaks for friends? The `windows-only CI + clean-clone smoke` setup catches install-time regressions; only friends running real workflows surface in-flight bugs.
 - **Performance** — does relay startup feel slow? Does Brave-launch latency matter? `npm run smoke` reports timing; a week of real use generates the distribution.
-- **Stealth wins/losses** — are friends scraping sites that flag them? Concrete failure cases are 100x more useful for prioritizing Tier 2/3 stealth work than speculative planning.
+- **Stealth wins/losses** — are friends scraping sites that flag them? Concrete failure cases are 100x more useful for prioritizing stealth work than speculative planning.
 
 The treadmill of "ship more features" feels productive but masks the higher-leverage move: **let it soak, gather signal, prioritize from data.**

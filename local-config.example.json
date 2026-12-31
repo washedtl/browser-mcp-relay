@@ -12,6 +12,9 @@
   "BROWSER_RELAY_BROKER_WINDOWS": "",
   "_BROWSER_RELAY_BROKER_WINDOWS_doc": "Broker mode: 'cascade' (default: one visible window per session tab, stepped) or 'offscreen' (windows left of every display; they still render, and browser_show brings one into view).",
 
+  "BROWSER_RELAY_STEALTH": "",
+  "_BROWSER_RELAY_STEALTH_doc": "Broker mode: 'true' = every tab starts with stealth on, as after stealth_apply: pages can't notice the debugger, and input happens at a person's pace. Costs console messages and some speed. Default: off; a session turns it on or off for its own tabs with stealth_apply.",
+
   "BROWSER_RELAY_BROKER_IDLE_EXIT_MS": "",
   "_BROWSER_RELAY_BROKER_IDLE_EXIT_MS_doc": "Broker mode: the broker exits this long after its last session disconnected. Default 600000 (10 min).",
 

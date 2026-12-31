@@ -629,6 +629,10 @@ function buildBraveArgs({ profileDir, extensionPath = null, proxyServer = null, 
     // 8,001 ms although the page had gone back; 677 ms when the page could not
     // be cached). Playwright passes the same switch to the browsers it launches.
     "--disable-back-forward-cache",
+    // --remote-debugging-pipe alone makes Blink report navigator.webdriver =
+    // true (measured, Brave 157); with this it is false, natively, as in a
+    // Brave the user opened. No infobar (that is --enable-automation's).
+    "--disable-blink-features=AutomationControlled",
   ];
   // Deliberately absent: Playwright's --enable-automation (infobar + bot
   // tells) and --use-mock-keychain (breaks DPAPI cookie decryption).
