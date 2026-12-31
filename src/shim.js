@@ -24,7 +24,9 @@
 //     a stopped broker stays stopped; only an initialize still waiting for
 //     its answer reconnects at once (it is re-sent). On reconnect it replays
 //     the client's initialize + notifications/initialized under its own id,
-//     swallows that reply, and tells the client tools/list_changed.
+//     swallows that reply, and tells the client tools/list_changed. Its hello
+//     says what the session last chose with stealth_apply: the first page
+//     opened there may be a site that looks.
 //   - Broker unreachable: queued requests get an error; the shim stays up and
 //     tries again on the next message, so the session's MCP server survives.
 //
@@ -204,6 +206,8 @@ class Shim {
     this.inflight = new Map(); // client request id → method
     this.initMsg = null; // the client's initialize, for replay
     this.initializedMsg = null;
+    this.stealth = undefined; // the session's choice, true or false, once it made one
+    this.stealthCalls = new Map(); // request id → the choice, until its answer
     this.resendInit = false; // initialize was in flight when the broker died
     this.replayId = null;
     this.replays = 0;
@@ -262,6 +266,7 @@ class Shim {
       if (msg.method === "initialize") this.initMsg = msg;
       else if (msg.method === "notifications/initialized") this.initializedMsg = msg;
       if (msg.id !== undefined && msg.method) this.inflight.set(msg.id, msg.method);
+      if (msg.method === "tools/call" && msg.params?.name === "stealth_apply") this.stealthCalls.set(msg.id, !msg.params.arguments?.off);
       // a cancelled request gets no answer: no bogus "restarted" error for it later
       else if (msg.method === "notifications/cancelled" && msg.params) this.inflight.delete(msg.params.requestId);
     }
@@ -277,6 +282,10 @@ class Shim {
       }
       const method = this.inflight.get(msg.id);
       this.inflight.delete(msg.id);
+      if (this.stealthCalls.has(msg.id)) {
+        if (msg.result && !msg.result.isError) this.stealth = this.stealthCalls.get(msg.id);
+        this.stealthCalls.delete(msg.id);
+      }
       if (method === "tools/call" && this.warning && !this.warningShown && msg.result && Array.isArray(msg.result.content)) {
         this.warningShown = true;
         msg.result.content.unshift({ type: "text", text: `[browser-mcp-relay] WARNING: ${this.warning}` });
@@ -372,7 +381,7 @@ class Shim {
     try {
       // nothing of the session's goes out before the owner proves it is ours
       const settings = this.settingsEnv ? pipeServer.settingsHash(this.settingsEnv, key) : null;
-      const { rest, warning } = await pipeServer.clientHello(s, key, { settings, reconnect: this.everAttached });
+      const { rest, warning } = await pipeServer.clientHello(s, key, { settings, reconnect: this.everAttached, stealth: this.stealth });
       if (rest.length) s.unshift(rest);
       // per broker: a reconnect to one without a warning clears it
       if (warning !== this.warning) {
@@ -423,6 +432,7 @@ class Shim {
       else this._toClient({ jsonrpc: "2.0", id, error: { code: -32603, message: RESTARTED } });
     }
     this.inflight.clear();
+    this.stealthCalls.clear();
     // lazily: the client's next message reconnects (_fromClient). An
     // initialize waiting for its answer sends nothing more: re-send it now.
     if (this.resendInit) this._connect();

@@ -847,6 +847,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       sessions.set(connId, Date.now());
       if (hello) {
         if (hello.reconnect) registry.noteReset(connId, MAIN_TAB, "the browser broker restarted");
+        if (typeof hello.stealth === "boolean") stealth.remember(connId, hello.stealth);
         if (hello.settings && hello.settings !== ownSettings && !warnedSettings) {
           warnedSettings = true;
           log(`WARNING: session ${connId} has browser settings (BROWSER_*, telemetry, upstream tool options) that differ from the ones this broker started with; the broker keeps its own until it restarts (10 min after its last session)`);

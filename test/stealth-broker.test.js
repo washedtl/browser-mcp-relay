@@ -25,7 +25,7 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebK
 const PAGE = `<!doctype html><title>shop</title><script src="/probe.js"></script><script src="/app.js"></script>
 <style>body{margin:0;height:9000px;font:16px sans-serif}#list{height:300px;width:60%;overflow:auto}#list p{height:900px}</style>
 <div id="list"><p>inner list</p></div><button onclick="document.title='bought'">Buy</button>
-<label>Name <input id="name"></label><script>console.log("hello from the page"); fetch("/api/stock");</script>`;
+<label>Name <input id="name"></label><script>console.log("hello from the page"); fetch("/api/stock"); new Worker("/worker.js");</script>`;
 
 test.describe("stealth_apply through the broker", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
@@ -33,18 +33,20 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
   let home;
   let profileDir;
   let broker;
+  let pipe;
+  let key;
   const clients = [];
   const logs = [];
   let stealthed; // a session that never chose: the setting's stealth
   let plain; // a session that turned it off
 
-  const session = (name, pipe, key) => {
+  const session = (name, hello = {}) => {
     const client = new Client({ name, version: "0" });
     clients.push(client);
     const raw = (tool, args = {}) => client.callTool({ name: tool, arguments: args }, undefined, { timeout: 60_000 });
     const text = (r) => r.content.filter((c) => c.type === "text").map((c) => c.text);
     return {
-      connect: () => client.connect(new SocketClientTransport(pipe, { hello: { key } })),
+      connect: () => client.connect(new SocketClientTransport(pipe, { hello: { key, ...hello } })),
       raw,
       text: async (tool, args) => text(await raw(tool, args)).join("\n"),
       /** The call's JSON result; a notice before it is left out. */
@@ -65,6 +67,7 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       const { pathname } = new URL(req.url, "http://x");
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/app.js") return send("text/javascript", "const header = 'x-shop-signature';");
+      if (pathname === "/worker.js") return send("text/javascript", "onmessage = () => {};");
       if (pathname.startsWith("/api/")) return send("application/json", "{\"stock\":3}");
       return send("text/html", PAGE);
     });
@@ -74,10 +77,10 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     profileDir = makeProfileDir("stealth-broker");
     const env = { LOCALAPPDATA: home, XDG_STATE_HOME: home, BROWSER_HEADLESS_ENABLE: headfulRequested() ? "false" : "true", BROWSER_RELAY_STEALTH: "true" };
     const keyFile = keyFileFor(env);
-    const pipe = testPipe("stealth");
+    pipe = testPipe("stealth");
     broker = await startBroker({ pipe, profileDir, env, keyFile, log: (m) => logs.push(m), deps: { cookieBridge: () => ({ braveReady: async () => {}, status: () => ({}) }) } });
-    const key = loadOrCreateKey(keyFile);
-    [stealthed, plain] = [session("stealthed", pipe, key), session("plain", pipe, key)];
+    key = loadOrCreateKey(keyFile);
+    [stealthed, plain] = [session("stealthed"), session("plain")];
     await Promise.all([stealthed.connect(), plain.connect()]);
     await plain.call("stealth_apply", { off: true });
     await Promise.all([stealthed, plain].map((s) => s.call("navigation_go-to", { url: `${base}/`, includeSnapshot: false })));
@@ -115,10 +118,11 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     assert.ok(JSON.stringify(await stealthed.call("script_search", { query: "x-shop-signature" })).includes("/app.js"));
     await stealthed.call("site_report");
     await stealthed.call("fingerprint_log", { action: "start" });
-    await stealthed.call("navigation_reload", { includeSnapshot: false });
-    const outputDir = path.join(home, "scripts");
-    assert.ok((await stealthed.call("scripts_save", { outputDir })).files >= 1);
-    assert.ok(fs.existsSync(path.join(outputDir, "index.json")));
+    for (let i = 0; i < 6; i++) { // what Brave says of the relay's own script in the worker isn't the same each time
+      await stealthed.call("navigation_reload", { includeSnapshot: false });
+      const outputDir = path.join(home, `scripts${i}`);
+      await until(async () => (await stealthed.call("scripts_save", { outputDir: `${outputDir}-${Date.now()}` })).kinds.file === 3, 10_000, "both files of the page and the worker's");
+    }
     assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
     const recorded = await stealthed.call("fingerprint_log", { action: "stop" });
     assert.strictEqual(recorded.pages.at(-1).url, `${base}/`);
@@ -176,6 +180,13 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     assert.notDeepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
     assert.match((await stealthed.call("stealth_apply")).note, /^Reload what is open in main/);
     assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
+  });
+
+  test("a session that comes from a broker that restarted has the choice it made there, from its first page on", async () => {
+    const back = session("back", { reconnect: true, stealth: false });
+    await back.connect();
+    await back.raw("navigation_go-to", { url: `${base}/`, includeSnapshot: false });
+    assert.notDeepStrictEqual(await back.inPage("consoleLeaks()"), {}, "not the setting's, which is on");
   });
 
   test("quiet mode never gave up", () => {
