@@ -7,7 +7,7 @@ Upgrading from v0.7.x: `git pull`. In broker mode (the Windows default), then ru
 - **New: `fingerprint_log`.** Records which script of a page checks what about your browser: navigator, screen, plugins, canvas, WebGL, audio, fonts and more, also from iframes, workers and code made on the fly, which is counted for the script that made it. You start it for a tab, open the page, and read. The page goes on while its checks are noted, and none of the browser's functions is changed. Each page starts about 0.2 seconds later while it records, so it is off until you start it.
 - **New: `scripts_save`.** Writes all of a page's JavaScript and WebAssembly to a folder, with an `index.json` that says which script made which. With `fingerprint_log` running, code that ran once and is gone from the page is in it too.
 - **Your AI is told to turn stealth on first.** The relay's instructions now say to call `stealth_apply` before opening a shop or another site that may block bots. It only helps when it is on before the site looks. Broker mode.
-- **`script_search`** works while `fingerprint_log` records. A script that gives itself another name (`sourceURL`) is listed under its real address.
+- **`script_search`** works while `fingerprint_log` records. A script file that gives itself another name (`sourceURL`) is listed under its real address.
 - **The weekly check with the newest Brave** covers the two new tools as well.
 
 ## v0.7.0 — sites see an ordinary Brave
