@@ -706,8 +706,8 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
 
   /**
    * An own-tool, run with the ctx W2D's toolContext builds:
-   *   routed           → { page, context, sessionKey, registry, connId, cdpUrl, relay } for args.tabId's tab
-   *   needsPage:false  → { context (shared; lazy, see lazySharedContext), registry, connId, cdpUrl, relay }
+   *   routed           → { page, context, sessionKey, registry, connId, cdpUrl, relay, stealth } for args.tabId's tab
+   *   needsPage:false  → { context (shared; lazy, see lazySharedContext), registry, connId, cdpUrl, relay, stealth }
    *   needsBrave:false → never launches Brave: that ctx while Brave runs, else just { relay }
    * relay is the connection's RelayServer (per-session toolsets, elicitation,
    * list_changed). Whatever RelayServer passes as the second argument is

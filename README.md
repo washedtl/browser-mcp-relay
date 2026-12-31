@@ -30,6 +30,7 @@ Your AI gets **75 commands** ("tools") for this. The relay runs on your machine:
 - **Logins stay.** The relay's Brave has a profile of its own, apart from the Brave you use every day, and keeps it, so you sign in once. For a login or a 2FA code your AI can bring the window to the front and let you do it, and the optional [cookie bridge](#cookie-bridge-optional) copies the logins of your everyday Chrome (Windows).
 - **It clicks what it saw.** The agent works from a snapshot of the page in which each element has a reference (`e12`). When that element is gone, the click is refused instead of landing on its neighbour. *(broker mode)*
 - **It sees behind the page.** `network_log` shows what one click sent and which function sent it, `script_search` finds the code, and `site_report` tells what the site runs on.
+- **Sites see an ordinary Brave.** No page is told that the browser is automated. For sites that look closer, your AI can turn on stealth: pages can't notice the debugger, and clicks, typing and scrolling take a person's time. [What it covers and what it doesn't](docs/REFERENCE.md#stealth-model). *(stealth: broker mode)*
 - **Results that fit your AI's context.** A result over 30,000 characters is cut and the full text saved to a file *(broker mode)*, and 22 specialist tools stay hidden until they are needed.
 - **It looks after itself.** A crashed Brave is started again by the next call. In broker mode idle tabs and windows close on their own.
 - **You can watch.** The [Inspector](#the-inspector) is a local web page that shows your AI's calls as they happen. You turn it on with one setting.
@@ -49,6 +50,7 @@ Broker mode is the default on Windows. On macOS and Linux each session gets a br
 | 🔬 **Measure and debug** | Lighthouse scores, Web Vitals, console errors, heap snapshots | `lighthouse_audit`, `o11y_*`, `memory_take-heap-snapshot` |
 | 📱 **Test other conditions** | Phone viewport and user agent, slow network, blocked or mocked API answers | `emulate_device`, `interaction_resize-viewport`, `stub_*` |
 | 🔍 **Extract data** | CSS selectors in, JSON out, also from pages behind your login | `extract_structured` |
+| 🥷 **Look like a person** | Hide the debugger, move, type and scroll at a person's pace | `stealth_apply` |
 | 🍪 **Manage sessions** | Export and import cookies, read and write `localStorage` | `cookies_*`, `storage_*` |
 | ⚡ **Do many steps at once** | One script that calls other tools and returns only what matters | `execute` |
 
