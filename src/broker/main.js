@@ -22,7 +22,7 @@
 // tools), so a session that never calls a tool costs no upstream import and
 // no Brave. Upstream tools run in-process with their args parsed by
 // upstream's own zod shapes; own-tools (W2D) run with the ctx W2D's
-// toolContext builds; only tabs_new opens tabs. Idle policy:
+// toolContext builds; only tabs_new and fingerprint_log open tabs. Idle policy:
 // Brave closes after 20 min without a tool call; the broker exits after 10
 // min without connections. Both close Brave gracefully (Browser.close
 // flushes cookies; a kill loses ~30 s).
@@ -555,7 +555,13 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
   }
 
   const registry = new SessionRegistry({
-    upstream: { createContext: async (sessionKey) => (await getUpstream()).up.createContext(sessionKey) },
+    upstream: {
+      createContext: async (sessionKey, { ownContext }) => {
+        const { up } = await getUpstream();
+        const create = () => up.createContext(sessionKey);
+        return ownContext ? getWindowPages().inOwnContext(create) : create();
+      },
+    },
     supervisor: {
       ensure: ensureBrave,
       on: (event, fn) => (typeof supervisor.on === "function" ? supervisor.on(event, fn) : undefined),
@@ -693,7 +699,7 @@ function serve({ server, cdpProxy, key, keyFile, pipe, profileDir, env, log, idl
       }
       // sessionless (scenario store): no context, no window, no Brave
       if (!entry.pageTool) return await runUpstream(up, null, entry, parsed.data);
-      // only tabs_new opens tabs (W2D); main always exists
+      // only tabs_new and fingerprint_log open tabs (W2D); main always exists
       if (!knownTab(connId, tabKey)) return errorResult(`Error: ${unknownTabMessage(tabKey)}`);
       const ctx = await registry.getCtx(connId, tabKey);
       checkProxyCredentials();

@@ -38,12 +38,14 @@ function fakeCtx(sessionKey) {
 function fakeUpstream() {
   const up = {
     calls: [],
+    options: [],
     created: [],
     active: 0,
     maxActive: 0,
     next: null, // optional (sessionKey) => Promise<ctx> for the next call only
-    async createContext(sessionKey) {
+    async createContext(sessionKey, options) {
       up.calls.push(sessionKey);
+      up.options.push(options);
       up.active++;
       up.maxActive = Math.max(up.maxActive, up.active);
       try {
@@ -501,6 +503,18 @@ test("anyOpenCtx: an open context of any connection, else null; creates nothing"
   registry.invalidateAll("x");
   assert.strictEqual(registry.anyOpenCtx(), null);
   assert.strictEqual(upstream.calls.length, 1);
+});
+
+test("a tab named rec… has a browser context of its own, also when it reopens after a reset; anyOpenCtx never hands it out", async () => {
+  const { upstream, registry } = setup();
+  await registry.getCtx("c1", "rec7");
+  assert.strictEqual(registry.anyOpenCtx(), null, "its cookies are its own");
+  registry.invalidateAll("x");
+  await registry.getCtx("c1", "rec7");
+  const main = await registry.getCtx("c1");
+  await registry.getCtx("c1", "t8");
+  assert.deepStrictEqual(upstream.options.map((o) => o.ownContext), [true, true, false, false]);
+  assert.strictEqual(registry.anyOpenCtx(), main);
 });
 
 test("constructor: needs upstream.createContext and supervisor.ensure", () => {

@@ -68,13 +68,14 @@ test("makeNewPage: a browser not attached over CDP keeps Playwright's newPage, e
 
 test("makeNewPage: on a CDP browser only the default context is redirected to new windows", async () => {
   let origCalls = 0;
-  const orig = async function () { origCalls++; return "orig-page"; };
+  const origPage = { isClosed: () => true };
+  const orig = async function () { origCalls++; return origPage; };
   const hooked = wp.makeNewPage(orig, () => "cascade", () => true);
   const defaultCtx = {};
   const other = {};
   const browser = { contexts: () => [defaultCtx, other] };
   other.browser = () => browser;
-  assert.strictEqual(await hooked.call(other), "orig-page", "newContext() pages stay in their own context");
+  assert.strictEqual(await hooked.call(other), origPage, "newContext() pages stay in their own context, also when they can't be placed");
   assert.strictEqual(origCalls, 1);
 });
 
@@ -231,6 +232,39 @@ test.describe("live windows", { skip: braveAvailable() ? false : "Brave not inst
     const wa = await windowOf(a.page);
     assert.notStrictEqual(wa.windowId, wb.windowId, "re-created page must not land in another session's window");
     assert.notStrictEqual(wa.windowId, oldWindow.windowId);
+  });
+
+  test("inOwnContext: the session's page, also one upstream re-creates, is in a browser context of its own, placed like the others; closing the session closes the context", async () => {
+    const browser = ctxs[0].browserContext.browser();
+    const contexts = browser.contexts().length;
+    wp.installWindowPerPage({ placement: "offscreen" });
+    try {
+      const own = await wp.inOwnContext(() => upstream.createContext("w:own"));
+      const context = own.page.context();
+      assert.strictEqual(browser.contexts().indexOf(context), contexts);
+      assert.strictEqual(own.browserContext.pages()[0], own.page, "what the tools get as the context is that one");
+      assert.strictEqual(own.page.viewportSize(), null, "as large as its window, as every other tab");
+      assert.strictEqual((await windowOf(own.page)).bounds.left, wp.OFFSCREEN_LEFT);
+      const first = own.page;
+      await first.close();
+      await own.ensureSessionPageOpen();
+      assert.notStrictEqual(own.page, first);
+      assert.strictEqual(own.page.context(), context);
+      assert.strictEqual((await windowOf(own.page)).bounds.left, wp.OFFSCREEN_LEFT);
+      const next = await newCtx("w:next");
+      assert.strictEqual(next.page.context(), browser.contexts()[0]);
+      await own.close();
+      assert.strictEqual(browser.contexts().length, contexts);
+    } finally {
+      wp.installWindowPerPage({ placement: "cascade" });
+    }
+  });
+
+  test("inOwnContext: a session that can't be made leaves no context behind", async () => {
+    const browser = ctxs[0].browserContext.browser();
+    const contexts = browser.contexts().length;
+    await assert.rejects(wp.inOwnContext(async () => { await upstream.createContext("w:fails"); throw new Error("no session"); }), /no session/);
+    assert.strictEqual(browser.contexts().length, contexts);
   });
 
   // The relay (legacy cdp-bridge) and upstream share one playwright-core, so

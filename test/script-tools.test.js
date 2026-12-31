@@ -235,6 +235,48 @@ test("fingerprint_log: nothing is kept of a tab that is closed", async () => {
   assert.strictEqual(closed.deref(), undefined);
 });
 
+/** The broker's registry, as far as the tool uses it: each tab it opens is a fake page. */
+function fakeRegistry(answers) {
+  const registry = {
+    scope: "connection",
+    opened: [],
+    closed: [],
+    async getCtx(connId, tabId) { const { page, session } = fakePage(answers); registry.opened.push({ connId, tabId, page, session }); return { page }; },
+    async closeTab(connId, tabId) { registry.closed.push(`${connId}:${tabId}`); },
+  };
+  return registry;
+}
+
+test("fingerprint_log: with the broker, start records in a tab it opens for that, and once more in the same one when called there", async () => {
+  const { page, session } = fakePage();
+  const registry = fakeRegistry();
+  const started = await run(fingerprintLog, { action: "start" }, { page, registry, connId: "c1" });
+  assert.match(started.tabId, /^rec\d+$/);
+  assert.match(started.note, new RegExp(`${started.tabId}.*not logged in`, "s"));
+  assert.deepStrictEqual(session.sent, [], "the tab it was called in is left alone");
+  assert.deepStrictEqual(registry.opened.map((o) => [o.connId, o.tabId]), [["c1", started.tabId]]);
+  const [own] = registry.opened;
+  assert.ok(own.session.sent.includes("Debugger.enable"));
+  const again = await run(fingerprintLog, { action: "start", tabId: started.tabId }, { page: own.page, registry, connId: "c1" });
+  assert.strictEqual(again.tabId, started.tabId);
+  assert.strictEqual(registry.opened.length, 1);
+  assert.match((await run(fingerprintLog, {}, { page, registry, connId: "c1" })).error, /nothing was recorded in this tab.*tabId/s);
+  assert.notStrictEqual((await run(fingerprintLog, { action: "start" }, { page, registry, connId: "c1" })).tabId, started.tabId);
+});
+
+test("fingerprint_log: in legacy mode start records in the tab it is called in, and doesn't say that it isn't logged in", async () => {
+  const { page, session } = fakePage();
+  const started = await run(fingerprintLog, { action: "start", tabId: "t5" }, { page, registry: { scope: "context" }, connId: "legacy" });
+  assert.ok(session.sent.includes("Debugger.enable"));
+  assert.match(started.note, /^Recording starts with the next page/);
+});
+
+test("fingerprint_log: a tab it opened and can't record in is closed again", async () => {
+  const registry = fakeRegistry({ "Debugger.enable": () => new Promise(() => {}) });
+  assert.match((await run(fingerprintLog, { action: "start" }, { page: fakePage().page, registry, connId: "c1", waitMs: 50 })).error, /not started: no answer within/);
+  assert.deepStrictEqual(registry.closed, [`c1:${registry.opened[0].tabId}`]);
+});
+
 test("fingerprint_log: a report over 30,000 characters keeps the newest page and the scripts that check the most", async () => {
   const notes = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`Screen.width\nh${i}`, 1]));
   const { page, session } = await openRecorded({ ...notes, "Navigator.webdriver\nh400": 1 });

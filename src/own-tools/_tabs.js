@@ -16,6 +16,17 @@ async function pickTab(tool, args, ctx) {
   return tab ? { tab } : { error: `${tool}: unknown tabId ${JSON.stringify(args.tabId)}; call tabs_new or tabs_list` };
 }
 
+// tabIds are unique per process (one broker, or one legacy relay), and start
+// at a random number: after a broker restart a counter from 0 handed a
+// subagent's old tabId to its sibling's new tab.
+let lastTabNumber = require("node:crypto").randomInt(1000, 1_000_000);
+
+// The tabs fingerprint_log opens. Their name is what gives them a browser
+// context of their own, so they also have it when they reopen after a reset.
+const RECORDED = "rec";
+const newTabId = (kind = "t") => `${kind}${++lastTabNumber}`;
+const hasOwnContext = (tabKey) => tabKey.startsWith(RECORDED);
+
 // Legacy mode (registry.scope "context"): upstream runs in its own process,
 // so its tools can't take tabId. tabs_new / tabs_select results say so; in
 // broker mode this is undefined and JSON.stringify drops the field.
@@ -30,4 +41,4 @@ function safeUrl(page) {
   try { return page.url(); } catch { return ""; }
 }
 
-module.exports = { connectionTabs, pickTab, legacyNote, safeUrl };
+module.exports = { connectionTabs, pickTab, newTabId, hasOwnContext, RECORDED, legacyNote, safeUrl };

@@ -26,10 +26,19 @@ const PAGE = `<!doctype html><title>shop</title><script src="/probe.js"></script
 <style>body{margin:0;height:9000px;font:16px sans-serif}#list{height:300px;width:60%;overflow:auto}#list p{height:900px}</style>
 <div id="list"><p>inner list</p></div><button onclick="document.title='bought'">Buy</button>
 <label>Name <input id="name"></label><script>console.log("hello from the page"); fetch("/api/stock"); new Worker("/worker.js");</script>`;
+// its iframe of another site answers every message
+const TALK = (other) => `<!doctype html><title>talk</title><iframe src="${other}/answers"></iframe><script>let sent = 0, got = 0, gap = 0, last, on = true;
+onmessage = (e) => { if (e.data !== "ready") return got++; last = performance.now(); setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - last); last = now; if (on) { sent++; frames[0].postMessage(1, "*"); } }, 4); };</script>`;
+const ANSWERS = "<script>onmessage = (e) => parent.postMessage(e.data, '*'); parent.postMessage('ready', '*');</script>";
+// iframes of that same site, most of which are gone again before they have loaded, as those of ads
+const ADS = (other) => `<!doctype html><title>ads</title><body><script>let n = 0; const t = setInterval(() => { if (n === 16) return clearInterval(t);
+const f = document.createElement("iframe"); f.src = "${other}/ad?" + n++; document.body.append(f); if (n % 6) setTimeout(() => f.remove(), n % 6 * 25); }, 60);</script>`;
+const AD = "<script>function ad() { for (let i = 0; i < 50; i++) screen.width; return navigator.platform; } ad();</script>";
 
 test.describe("stealth_apply through the broker", { skip: braveAvailable() ? false : "Brave not installed" }, () => {
   let site;
   let base;
+  let other; // the same server as another site
   let home;
   let profileDir;
   let broker;
@@ -68,11 +77,14 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
       if (pathname === "/probe.js") return send("text/javascript", PROBE);
       if (pathname === "/app.js") return send("text/javascript", "const header = 'x-shop-signature';");
       if (pathname === "/worker.js") return send("text/javascript", "onmessage = () => {};");
+      const pages = { "/talk": TALK(other), "/answers": ANSWERS, "/ads": ADS(other), "/ad": AD };
+      if (pages[pathname]) return send("text/html", pages[pathname]);
       if (pathname.startsWith("/api/")) return send("application/json", "{\"stock\":3}");
       return send("text/html", PAGE);
     });
-    await new Promise((r) => site.listen(0, "127.0.0.1", r));
+    await new Promise((r) => site.listen(0, "0.0.0.0", r));
     base = `http://127.0.0.1:${site.address().port}`;
+    other = `http://localhost:${site.address().port}`;
     home = fs.mkdtempSync(path.join(os.tmpdir(), "bmr-stealth-"));
     profileDir = makeProfileDir("stealth-broker");
     const env = { LOCALAPPDATA: home, XDG_STATE_HOME: home, BROWSER_HEADLESS_ENABLE: headfulRequested() ? "false" : "true", BROWSER_RELAY_STEALTH: "true" };
@@ -117,15 +129,17 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
     assert.strictEqual((await stealthed.call("network_log", { urlFilter: "/api/stock" })).requests.length, 1);
     assert.ok(JSON.stringify(await stealthed.call("script_search", { query: "x-shop-signature" })).includes("/app.js"));
     await stealthed.call("site_report");
-    await stealthed.call("fingerprint_log", { action: "start" });
+    const { tabId } = await stealthed.call("fingerprint_log", { action: "start" });
+    await stealthed.call("navigation_go-to", { tabId, url: `${base}/`, includeSnapshot: false });
     for (let i = 0; i < 6; i++) { // what Brave says of the relay's own script in the worker isn't the same each time
-      await stealthed.call("navigation_reload", { includeSnapshot: false });
+      await stealthed.call("navigation_reload", { tabId, includeSnapshot: false });
       const outputDir = path.join(home, `scripts${i}`);
-      await until(async () => (await stealthed.call("scripts_save", { outputDir: `${outputDir}-${Date.now()}` })).kinds.file === 3, 10_000, "both files of the page and the worker's");
+      await until(async () => (await stealthed.call("scripts_save", { tabId, outputDir: `${outputDir}-${Date.now()}` })).kinds.file === 3, 10_000, "both files of the page and the worker's");
     }
-    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()"), {});
-    const recorded = await stealthed.call("fingerprint_log", { action: "stop" });
+    assert.deepStrictEqual(await stealthed.inPage("consoleLeaks()", { tabId }), {});
+    const recorded = await stealthed.call("fingerprint_log", { tabId, action: "stop" });
     assert.strictEqual(recorded.pages.at(-1).url, `${base}/`);
+    await stealthed.call("tabs_close", { tabId });
     await stealthed.call("emulate_device", { userAgent: IPHONE });
     await stealthed.call("navigation_reload", { includeSnapshot: false });
     assert.match(await stealthed.inPage("navigator.userAgent"), /iPhone/);
@@ -158,6 +172,26 @@ test.describe("stealth_apply through the broker", { skip: braveAvailable() ? fal
 
     assert.deepStrictEqual(await scrolled(plain, { dy: 730 }), { mode: "by", before: 0, after: 730, still: 730 });
     assert.strictEqual(await wheels(plain), 0, "without stealth it jumps, as before");
+  });
+
+  test("fingerprint_log: a page of another session goes on as before, also with an iframe of the site that the recorded page has iframes of", async () => {
+    const theirs = session("theirs");
+    await theirs.connect();
+    await theirs.call("navigation_go-to", { url: `${base}/talk`, includeSnapshot: false });
+    const { tabId } = await stealthed.call("fingerprint_log", { action: "start" });
+    for (let i = 0; i < 3; i++) {
+      await stealthed.call("navigation_go-to", { tabId, url: `${base}/ads?${i}`, includeSnapshot: false });
+      await until(async () => (await stealthed.inPage("n", { tabId })) === 16, 10_000, "the ads to have been there");
+    }
+    await until(async () => (await stealthed.call("fingerprint_log", { tabId })).pages.at(-1).scripts.some((s) => s.script.startsWith(`${other}/ad`)), 5000, "the ads that stay to be recorded");
+    await stealthed.call("fingerprint_log", { tabId, action: "stop" });
+    await theirs.inPage("on = false");
+    await until(async () => theirs.inPage("got > 0 && got === sent"), 5000, "each message to be answered");
+    assert.ok((await theirs.inPage("gap")) < 2000, "and it never stood still");
+    await stealthed.inPage("document.cookie = 'mine=1'", { tabId });
+    assert.strictEqual(await theirs.inPage("document.cookie"), "");
+    assert.ok(!(await stealthed.text("cookies_export", { names: ["mine"] })).includes(base), "nor do cookies_* touch them");
+    await stealthed.call("tabs_close", { tabId });
   });
 
   test("lighthouse_audit runs", async () => {

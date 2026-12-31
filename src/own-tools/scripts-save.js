@@ -25,7 +25,7 @@ module.exports = {
   name: "scripts_save",
   description:
     "Save this page's JavaScript and WebAssembly to a folder: files, inline and generated code (eval), of iframes and workers too, with an index.json (file, url, kind, madeBy). " +
-    "For code that runs once and for madeBy, start fingerprint_log and reload the page first.",
+    "For code that runs once and for madeBy, call fingerprint_log with action: \"start\" first and open the page in its tab.",
   inputSchema: {
     type: "object",
     properties: { outputDir: { type: "string", description: "Absolute path of a new or empty folder." } },
@@ -78,7 +78,7 @@ module.exports = {
     const ended = recorderOf(page)?.endedHere();
     const notes = [
       ended && `Workers or iframes of other sites that have ended, with their code: ${ended} (not in the folder; save while they run).`,
-      !recorderOf(page)?.wholePage() && "Not recorded from the page's start: code that ran once may be missing, and what made which is not known. To have both, call fingerprint_log with action: \"start\", reload the page, and save to another folder.",
+      !recorderOf(page)?.wholePage() && "Not recorded from the page's start: code that ran once may be missing, and what made which is not known. To have both, call fingerprint_log with action: \"start\", open the page in the tab it returns, and save there to another folder.",
       saved.includes(false) && `${saved.filter((ok) => !ok).length} of ${sessions.length} frames and workers gave no answer, or not all: ${failed.message}`,
     ].filter(Boolean);
     return { content: [{ type: "text", text: JSON.stringify({ folder, files: index.length, kinds, bytes: index.reduce((sum, r) => sum + r.bytes, 0), ...(notes.length && { note: notes.join(" ") }) }) }] };

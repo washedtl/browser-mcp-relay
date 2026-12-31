@@ -4,6 +4,7 @@
 "use strict";
 
 const { errorResult, fitJson } = require("./_tool-args.js");
+const { hasOwnContext, newTabId, RECORDED } = require("./_tabs.js");
 const { startRecording, recorderOf } = require("../script-recorder.js");
 
 const ACTIONS = ["start", "read", "stop"];
@@ -31,35 +32,45 @@ module.exports = {
   name: "fingerprint_log",
   description:
     "Record which script of a site checks what about the browser (navigator, screen, canvas, WebGL, audio, fonts, …), as bot checks do; also in iframes, workers and generated code. " +
-    "start, open or reload the page, then read. Slows the page a little, so stop when done.",
+    "start opens a new tab for it, not logged in, and returns its tabId: open the page there, then read (legacy mode: start, then reload the page). Slows the page a little, so stop when done.",
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ACTIONS, default: "read", description: "start begins from nothing; stop also returns the log." },
     },
   },
-  async handler(_args, { page, waitMs }) {
+  async handler(_args, { page, registry, connId, waitMs }) {
+    let tabId = _args?.tabId ?? "main";
     const action = _args?.action ?? "read";
     if (!ACTIONS.includes(action)) return errorResult(`fingerprint_log: action must be one of ${ACTIONS.join(", ")} (got ${JSON.stringify(action)})`);
     if (action === "start") {
+      // Other tabs of the shared Brave must not notice (inOwnContext, window-pages.js). In legacy mode it belongs to one session, and upstream's tools can't act in a second tab.
+      const opened = registry?.scope === "connection" && !hasOwnContext(tabId) && newTabId(RECORDED);
+      if (opened) {
+        tabId = opened;
+        ({ page } = await registry.getCtx(connId, tabId));
+      }
       try {
         await startRecording(page, waitMs);
       } catch (e) {
+        if (opened) await registry.closeTab(connId, opened);
         return errorResult(`fingerprint_log: not started: ${e.message}. A dialog may be open, or the page busy; try again.`);
       }
     }
     const recorder = recorderOf(page);
-    if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab; open the page, call this with action: "start", and reload the page');
+    if (!recorder) return errorResult('fingerprint_log: nothing was recorded in this tab. Pass the tabId that action: "start" gave, or start now.');
     if (action === "stop") await recorder.stop();
     const silent = action === "read" && await recorder.readAll();
     const report = recorder.report();
     const has = (field) => action !== "start" && report.pages.some((p) => p[field]);
     const notes = [
-      action === "start" && "Recording starts with the next page: open or reload it now.",
+      action === "start" && (hasOwnContext(tabId)
+        ? `Recording in tab ${tabId}. Pass this tabId on every call: open the page there now, then read. The tab has its own cookies and is not logged in anywhere; close it with tabs_close when done.`
+        : "Recording starts with the next page: open or reload it now."),
       silent && `${silent} of the page's documents and workers gave no answer (a dialog is open, or their code is busy): what they checked lately is missing. Read again later.`,
-      has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. Against the first, use a new tab (broker mode: tabs_new, then start, then open the page).",
+      has("watchedLate") && "watchedLate: these were not watched yet when the page's first scripts ran, as the tab still held a page with a lot in memory, or dozens of iframes loaded at once. Against the first, start once more without a tabId (in broker mode that opens a new tab).",
       has("stoppedWatching") && "stoppedWatching: called over 10,000 times in the page, and left alone from then on: later calls, also by other scripts, are not in the log.",
     ].filter(Boolean);
-    return { content: [{ type: "text", text: JSON.stringify({ ...shorten(report), ...(notes.length && { note: notes.join(" ") }) }) }] };
+    return { content: [{ type: "text", text: JSON.stringify({ ...(action === "start" && hasOwnContext(tabId) && { tabId }), ...shorten(report), ...(notes.length && { note: notes.join(" ") }) }) }] };
   },
 };
